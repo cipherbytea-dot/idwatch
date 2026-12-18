@@ -1,0 +1,7 @@
+__pycache__/
+*.py[cod]
+*.class
+burp/montoya-api.jar
+out/
+*.md
+!/README.md
