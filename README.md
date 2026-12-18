@@ -20,7 +20,8 @@ Tidak pernah mengirim request ke target. Tidak pernah eksploitasi. Hanya observa
 python3 idwatch.py --scope https://target.com/api --id 1042 --out out/report --tui
 
 # 3. Browse via Burp Proxy → event masuk live di TUI
-#    Tekan q → report final di out/report.csv + out/report.xlsx
+#    Tekan q → report final: out/report.events.csv, out/report.csv,
+#    out/report.xlsx, out/report.sitemap.csv
 ```
 
 ---
@@ -41,6 +42,15 @@ Pilih salah satu:
 --ids-file ids.txt
 ```
 
+File seed juga mendukung sintaks `label=nilai`:
+
+```
+# ids.txt
+1042
+user_id=1042             # placeholder {user_id}
+550e8400-e29b-41d4-a716-446655440000
+```
+
 ### 2. Load extension ke Burp
 
 1. Buka Burp Suite (2023.x+, Montoya API).
@@ -49,13 +59,8 @@ Pilih salah satu:
 4. Pilih `burp/IdMirror.jar` → **Next**.
 5. Pastikan **IdMirror** muncul dengan status loaded.
 
-Jika `.jar` gagal load, compile ulang dengan `montoya-api.jar` milik Burp Anda:
-
-```bash
-cd burp
-javac -cp montoya-api.jar IdMirror.java
-jar cf IdMirror.jar IdMirror*.class
-```
+Jika `.jar` gagal load, compile ulang dengan `montoya-api.jar` milik Burp Anda (lihat
+[Build Burp Extension](#build-burp-extension)).
 
 ### 3. Jalankan idwatch
 
@@ -67,15 +72,19 @@ python3 idwatch.py --scope https://target.com --id 1042 --out out/report --tui
 python3 idwatch.py --scope https://target.com --id 1042 --out out/report
 ```
 
-Gunakan `--scope` yang cocok dengan URL target (wajib; default deny).
+Gunakan `--scope` yang cocok dengan URL target. Scope juga bisa disimpan di `BASE.scope.txt`
+(mis. lewat TUI key `o`). Minimal satu scope aktif harus ada dari `--scope` atau
+`BASE.scope.txt`; jika keduanya kosong, tool menolak jalan (default deny).
 
 ### 4. Browse lewat Burp
 
 - Arahkan browser/proxy ke Burp (mis. 127.0.0.1:8080).
 - Login dan jelajahi fitur yang memakai ID objek Anda (profil, order, dokumen).
 - Burp meneruskan traffic → IdMirror POST ke `127.0.0.1:9000/ingest`.
-- Di TUI: `1` Endpoints, `2` Coverage, `3` Events, `?` Help.
-- Tekan `q` → report ditulis ke `out/report.events.csv`, `out/report.csv`, `out/report.xlsx`.
+- Di TUI: `1` Endpoints, `2` Coverage, `3` Events, `4` Sitemap, `?` Help.
+- Tekan `i` untuk menambah seed baru, `o` untuk mengelola scope aktif.
+- Tekan `q` → report ditulis ke `out/report.events.csv`, `out/report.csv`,
+  `out/report.xlsx`, `out/report.sitemap.csv`.
 
 ### 5. Tes cepat tanpa Burp (opsional)
 
@@ -101,10 +110,12 @@ Harus muncul `BOLA-candidate;mismatch-test` di screen Events dan satu group di E
 ### 6. Viewer mode (setelah sesi selesai)
 
 ```bash
-python3 idwatch.py tui --out out/report
+python3 idwatch.py tui --out out/report [--ids-file ids.txt]
 ```
 
-Membaca `out/report.events.csv` tanpa ingest server.
+Membaca `out/report.events.csv`, `out/report.status.csv`, dan `out/report.scope.txt` tanpa
+ingest server. Edit status/notes/seed/scope persisten; edit seed/scope dari viewer berlaku
+untuk sesi live berikutnya.
 
 ---
 
@@ -114,11 +125,11 @@ Membaca `out/report.events.csv` tanpa ingest server.
 Firefox → Burp Suite → Target
              └─ IdMirror.jar (mirror JSON)
                 POST 127.0.0.1:9000/ingest → idwatch.py
-                   ├── filter scope
+                   ├── ScopeStore (union --scope + BASE.scope.txt)
                    ├── match seed (path/query/body)
-                   ├── group + tag
+                   ├── group + tag + merge status sidecar
                    ├── live: BASE.events.csv
-                   └── on exit: BASE.csv + BASE.xlsx
+                   └── on exit/export: BASE.csv + BASE.xlsx + BASE.sitemap.csv
 ```
 
 ---
@@ -129,7 +140,7 @@ Firefox → Burp Suite → Target
 - **TUI (opsional):** `pip install textual`
 - **Java 17+** (compile Burp extension)
 - **Burp Suite 2023.x+** (Montoya API)
-- `montoya-api.jar` dari instalasi Burp
+- `montoya-api.jar` dari instalasi Burp (tidak disertakan di repo)
 
 ---
 
@@ -137,10 +148,10 @@ Firefox → Burp Suite → Target
 
 | Flag | Deskripsi |
 |------|-----------|
-| `--scope` | **Wajib**, bisa diulang. Domain (`vercel.com`) atau URL prefix (`https://vercel.com/api`) |
+| `--scope` | Bisa diulang (OR). Domain (`vercel.com`) atau URL prefix (`https://vercel.com/api`). Di-union dengan `BASE.scope.txt` saat startup |
 | `--id` | Seed tambahan via flag, bisa diulang. Label opsional: `--id user_id=1042` → `{user_id}` |
-| `--ids-file` | File seed, satu ID per baris, komentar `#`, hot-reload (default: `ids.txt`) |
-| `--out` | Base path output (default: `report`) |
+| `--ids-file` | File seed, satu ID per baris (opsional `label=nilai`), komentar `#`, hot-reload (default: `ids.txt`) |
+| `--out` | Base path output (default: `report`) → `BASE.events.csv`, `BASE.csv`, `BASE.xlsx`, `BASE.sitemap.csv` |
 | `--port` | Port ingest (default: 9000) |
 | `--max-body` | Max byte body JSON yang di-scan (default: 65536) |
 | `--include` / `--exclude` | Regex path filter tambahan (AND dengan scope) |
@@ -150,16 +161,17 @@ Firefox → Burp Suite → Target
 
 **Subcommand:**
 ```bash
-python3 idwatch.py export --out BASE   # rebuild dari BASE.events.csv
-python3 idwatch.py tui --out BASE      # viewer read-only TUI
+python3 idwatch.py export --out BASE                   # rebuild BASE.csv + BASE.xlsx + BASE.sitemap.csv
+python3 idwatch.py tui --out BASE [--ids-file PATH]    # viewer TUI atas report yang sudah ada
 ```
 
 ---
 
 ## TUI (Terminal UI)
 
-TUI interaktif **read-only**: memantau live traffic, menjelajahi kandidat BOLA, dan
-menganalisis coverage seed — tanpa membuka CSV/XLSX dan tanpa request keluar.
+TUI interaktif **pasif**: memantau live traffic, menjelajahi kandidat BOLA, dan menganalisis
+coverage seed — tanpa membuka CSV/XLSX dan tanpa request keluar. User boleh mengubah data
+user (status/notes, seed, scope) dan semua perubahan persisten.
 
 ```bash
 pip install textual
@@ -168,23 +180,30 @@ pip install textual
 python3 idwatch.py --scope https://target.com/api --id 1042 --tui
 
 # Mode viewer: baca report yang sudah ada (tanpa ingest)
-python3 idwatch.py tui --out out/report
+python3 idwatch.py tui --out out/report --ids-file ids.txt
 ```
 
 **Screens:** `1` Endpoints (tabel grouped per method + detail panel JSON), `2` Coverage
-(seed → endpoint unik), `3` Events (live feed), `?` Help.
+(seed → endpoint unik), `3` Events (live feed), `4` Sitemap (pohon kandidat dari worklist),
+`?` Help.
+
+Header menampilkan `mode`, `seeds`, `events`, `groups`, `scope`, dan baris progress
+`todo=N tested=N vuln=N safe=N skip=N`. Footer global selalu menampilkan
+`i:seed o:scope 4:Sitemap`.
 
 Tabel Endpoints: `#`, `Method`, `Path`, `Loc`, `Seeds`, `Status` — dikelompokkan per method
 (`DELETE → PUT → PATCH → POST → GET → HEAD → lainnya`) dengan header `── METHOD (N) ──`.
-Header progress menampilkan `todo=N tested=N vuln=N safe=N skip=N`.
 
 | Key | Aksi |
 |-----|------|
-| `1` `2` `3` `?` | Pindah screen Endpoints / Coverage / Events / Help |
+| `1` `2` `3` `4` `?` | Pindah screen Endpoints / Coverage / Events / Sitemap / Help |
 | `q` / `ctrl+c` | Quit — report final (merge status) ditulis saat exit |
 | `r` | Refresh data |
-| `↑` `↓` `enter` | Navigasi; `enter` di Endpoints toggle detail, di Coverage expand/collapse |
+| `i` | Modal tambah seed: nilai polos atau `label=nilai`; dedup; append ke ids-file; berlaku mulai traffic berikutnya |
+| `o` | Overlay scope aktif (`cli`/`file`): `a` tambah, `d` hapus, `↑/↓` pilih, `esc` tutup; file disimpan ke `BASE.scope.txt` |
+| `↑` `↓` `enter` | Navigasi; `enter` di Endpoints toggle detail, di Coverage/Sitemap expand/collapse |
 | `/` | Filter teks (Endpoints / Events) |
+| `esc` | Tutup filter input, atau bersihkan filter prefix di Endpoints |
 | `s` | Cycle sort: method-grouped → priority → hits → method → path |
 | `t` / `m` | Cycle filter hint (`all/MT/BULK`) / method |
 | `x` | Cycle status baris: `TODO → TESTED → VULN → SAFE → SKIP → TODO` (tulis sidecar segera) |
@@ -192,14 +211,32 @@ Header progress menampilkan `todo=N tested=N vuln=N safe=N skip=N`.
 | `u` | Toggle filter "hanya TODO" |
 | `c` / `C` | Copy `example_url` / `example_body` (Events: copy event; Coverage: copy semua endpoint seed) |
 | `f` | Toggle auto-follow di screen Events |
+| `g` | Di Sitemap: buka Endpoints terfilter prefix path node terpilih (tampil di header; `esc` clear) |
 
 Detail panel menampilkan `keys:` (nama param query untuk query, `body_keys` untuk body,
 `(path)` untuk path, gabungan untuk mixed), `http_status`, tracking `status` + `notes`, dan
 `hint:` untuk `mismatch-test` / `bulk` hanya saat berlaku. Tag `BOLA-candidate` tidak ditampilkan.
 
+**Screen Sitemap:** pohon `host → segmen path → template utuh → method` yang dibentuk hanya
+dari kandidat worklist. Tiap node menampilkan rollup `endpoints` + `todo/tested/vuln/safe/skip`;
+node dengan `vuln>0` berwarna merah. Urutan anak alfabetis; root host dan level pertama terbuka
+saat pertama; refresh live mempertahankan state expand/cursor. Tekan `g` untuk lompat ke
+Endpoints dengan filter prefix path node tersebut.
+
 **Workflow status:** uji manual di Burp Repeater → tandai via `x` → tambah catatan via `n` →
 `u` untuk melihat sisa `TODO`. Status disimpan di `BASE.status.csv` dan menempel pada signature
 endpoint lintas sesi. Gunakan `--out` yang sama per target agar status terbawa.
+
+**Seed & scope saat runtime:**
+- `i` menambah seed ke memori dan append ke ids-file (`--ids-file`, default `ids.txt`).
+  Seed baru berlaku mulai traffic berikutnya; traffic lama tidak di-scan ulang.
+- `o` menambah/menghapus scope aktif. Scope yang ditambah ditulis ke `BASE.scope.txt`; scope
+  dari `--scope` hanya dihapus dari memori sesi. Menghapus scope tidak menghapus baris
+  worklist/events lama.
+- Saat startup live, scope aktif = union(`--scope` + isi `BASE.scope.txt`). Jika keduanya
+  kosong, tool menolak jalan.
+- Penulisan runtime hanya untuk data user: `BASE.status.csv` (status/notes), ids-file (`i`),
+  dan `BASE.scope.txt` (`o`). Report CSV/XLSX/sitemap ditulis saat shutdown atau `export`.
 
 Jika `textual` belum terinstall, tool tetap jalan dalam mode CLI biasa dan
 mencetak pesan `pip install textual`.
@@ -216,16 +253,18 @@ Cara tercepat: flag `--id` (tanpa file).
 --id 550e8400-e29b-41d4-a716-446655440000
 ```
 
-Alternatif lewat file `ids.txt` (satu ID per baris, komentar `#` diabaikan):
+Alternatif lewat file `ids.txt` (satu ID per baris, komentar `#`, hot-reload):
 
 ```
 # ids.txt
 1042              # numerik
 ABC123            # alfanumerik
+user_id=1042      # label -> placeholder {user_id}
 550e8400-e29b...  # UUID
 ```
 
-Label via `--id label=VALUE` → placeholder `{label}` di template.
+Label via `--id label=VALUE` atau baris `label=VALUE` di ids-file → placeholder `{label}` di
+template. Tanpa label → placeholder `{id}`.
 
 ---
 
@@ -233,13 +272,16 @@ Label via `--id label=VALUE` → placeholder `{label}` di template.
 
 | File | Deskripsi |
 |------|-----------|
-| `BASE.events.csv` | Live append mentah, satu baris per event yang match (tanpa dedup) |
-| `BASE.csv` | Worklist grouped: satu baris per kandidat unik (dedup), termasuk `query_keys`, `http_status`, `status`, `notes` |
-| `BASE.xlsx` | Dua sheet: `endpoints` + `coverage` (seed → endpoint unik) |
-| `BASE.status.csv` | Sidecar status tracking user: `group_key, status, notes, updated_at` |
+| `BASE.events.csv` | Live append mentah, satu baris per event yang match (tanpa dedup); kolom `http_status` untuk status HTTP response |
+| `BASE.csv` | Worklist grouped: satu baris per kandidat unik (dedup), termasuk `query_keys`, `http_status`, `status`, `notes`, `first_seen`, `last_seen` |
+| `BASE.xlsx` | Tiga sheet: `endpoints`, `coverage` (seed → endpoint unik), `sitemap` |
+| `BASE.sitemap.csv` | Pohon kandidat dari worklist: kolom `node, depth, methods, endpoints, todo, tested, vuln, safe, skip`; `methods` hanya terisi di baris daun template |
+| `BASE.status.csv` | Sidecar status tracking user: `group_key, status, notes, updated_at`; ditulis segera saat berubah dan di-merge ke report |
+| `BASE.scope.txt` | Daftar scope persisten (satu per baris) dari edit TUI; `--scope` CLI tidak ditulis ke file ini |
 
 Worklist dedup: varian trailing/duplicate slash, urutan param query, case method, dan seed
 berbeda pada endpoint sama digabung menjadi satu baris (`sample_ids` berisi semua seed).
+`BASE.events.csv` tetap log mentah tanpa dedup.
 
 ---
 
@@ -263,7 +305,8 @@ berbeda pada endpoint sama digabung menjadi satu baris (`sample_ids` berisi semu
 
 - **Domain** (`vercel.com`): host exact ATAU subdomain (`*.vercel.com`), semua path/scheme
 - **URL Prefix** (`https://vercel.com/api`): scheme+host exact, path prefix `/api` (boundary per segmen)
-- **Default deny**: minimal satu `--scope` wajib diisi
+- **Default deny**: minimal satu scope aktif dari `--scope` atau `BASE.scope.txt`
+- Scope aktif saat startup = union(`--scope` + isi `BASE.scope.txt`)
 
 Contoh:
 ```bash
@@ -276,6 +319,9 @@ Contoh:
 
 ## Build Burp Extension
 
+`burp/IdMirror.jar` sudah tersedia di repo. Untuk compile ulang, Anda perlu `montoya-api.jar`
+dari instalasi Burp Suite (tidak disertakan di repo):
+
 ```bash
 cd burp
 javac --release 17 -cp montoya-api.jar IdMirror.java
@@ -285,15 +331,10 @@ jar cf IdMirror.jar IdMirror*.class META-INF/services/burp.api.montoya.BurpExten
 
 **Non-blocking**: worker thread + timeout 2 detik + discard policy. Browsing **tidak pernah stall**.
 
-> **Penting:** `--release 17` menghasilkan class file versi 61 (Java 17), cocok dengan `montoya-api.jar`. Tanpa itu, JDK 21+ menghasilkan versi 65 yang bisa ditolak Burp dengan error `Extension class is not a recognized type`. File `META-INF/services/burp.api.montoya.BurpExtension` (isi: `IdMirror`) juga disertakan di JAR.
-```bash
-cd burp
-javac -cp montoya-api.jar IdMirror.java
-jar cf IdMirror.jar IdMirror*.class
-# Load IdMirror.jar di Burp Extender
-```
-
-**Non-blocking**: worker thread + timeout 2 detik + discard policy. Browsing **tidak pernah stall**.
+> **Penting:** `--release 17` menghasilkan class file versi 61 (Java 17), cocok dengan `montoya-api.jar`.
+> Tanpa itu, JDK 21+ menghasilkan versi 65 yang bisa ditolak Burp dengan error
+> `Extension class is not a recognized type`. File `META-INF/services/burp.api.montoya.BurpExtension`
+> (isi: `IdMirror`) juga disertakan di JAR.
 
 ---
 
@@ -310,12 +351,13 @@ jar cf IdMirror.jar IdMirror*.class
 ## Troubleshooting
 
 | Masalah | Solusi |
-|---------|--------|
-| `openpyxl not installed` | XLSX dilewati, CSV tetap jalan. `pip install openpyxl` untuk XLSX |
+|---------|---------|
+| `openpyxl not installed` | XLSX dilewati, CSV + sitemap CSV tetap jalan. `pip install openpyxl` untuk XLSX |
 | `TUI requires 'textual'` | `pip install textual`. Tanpa itu tool fallback ke mode CLI biasa |
-| `IdMirror.jar` tidak load | Pastikan Burp 2023.x+ (Montoya API); compile ulang dengan jar Burp Anda |
-| Tidak ada event | Cek `--scope` match target, seed ada di `--id`/`ids.txt`, Burp Proxy intercept ON |
+| `IdMirror.jar` tidak load | Pastikan Burp 2023.x+ (Montoya API); compile ulang dengan `--release 17` dan `montoya-api.jar` Burp Anda |
+| Tidak ada event | Cek scope aktif (`--scope` atau `BASE.scope.txt`) match target, seed ada di `--id`/`ids.txt`, Burp Proxy intercept ON |
 | Port 9000 bentrok | `IdMirror.java` hardcode `9000`; ubah `INGEST_URL` lalu recompile, atau bebaskan port 9000 |
+| Default deny saat startup | Isi minimal satu `--scope` atau `BASE.scope.txt`; kosongkan tidak diizinkan |
 
 ---
 
