@@ -260,12 +260,11 @@ section, urutan method tetap (`DELETE → PUT → PATCH → POST → GET → HEA
 | `i` | Modal tambah seed: nilai polos atau `label=nilai`; dedup; append ke ids-file; berlaku mulai traffic berikutnya |
 | `o` | Overlay scope aktif (`cli`/`file`): `a` tambah, `e` edit scope terpilih, `d` hapus, `↑/↓` pilih, `esc` tutup; file disimpan ke `BASE.scope.txt` |
 | `↑` `↓` | Navigasi baris / pilih scope |
-| `enter` | Di Endpoints: regroup dan loncat ke section status baris terpilih; di Coverage/Sitemap: expand/collapse |
-| `d` | Di Endpoints: toggle detail panel |
+| `enter` | Di Endpoints: tampilkan/sembunyikan detail panel; di Coverage/Sitemap: expand/collapse |
 | `/` | Filter teks (Endpoints / Events) |
 | `esc` | Tutup filter input, atau bersihkan filter prefix di Endpoints |
 | `t` / `m` | Cycle filter hint (`all/MT/BULK`) / method |
-| `x` | Cycle status baris: `TODO → VULN → SAFE → TESTED → SKIP → TODO` (tulis sidecar segera) |
+| `x` | Buka picker status (`TODO/VULN/SAFE/TESTED/SKIP`): `↑`/`↓` pilih, `enter` simpan; baris langsung regroup ke section status barunya (tulis sidecar segera) |
 | `n` | Edit notes baris terpilih (modal input) |
 | `u` | Toggle filter "hanya TODO" |
 | `c` / `C` | Copy `example_url` / `example_body` (Events: copy event; Coverage: copy semua endpoint seed) |
@@ -283,10 +282,10 @@ node dengan `vuln>0` berwarna merah. Urutan anak alfabetis; root host dan level 
 saat pertama; refresh live mempertahankan state expand/cursor. Tekan `g` untuk lompat ke
 Endpoints dengan filter prefix path node tersebut.
 
-**Workflow status:** uji manual di Burp Repeater → tandai via `x` → tekan `enter` untuk regroup
-dan loncat ke section status tersebut → tambah catatan via `n` → `u` untuk melihat sisa `TODO`.
-Status disimpan di `BASE.status.csv` dan menempel pada signature endpoint lintas sesi. Gunakan
-`--out` yang sama per target agar status terbawa.
+**Workflow status:** uji manual di Burp Repeater → tekan `x` → pilih status dengan `↑`/`↓` →
+`enter` untuk menyimpan dan regroup ke section status tersebut → tambah catatan via `n` → `u`
+untuk melihat sisa `TODO`. Status disimpan di `BASE.status.csv` dan menempel pada signature
+endpoint lintas sesi. Gunakan `--out` yang sama per target agar status terbawa.
 
 **Clear history TUI:** di screen Events, `ctrl+d` membuka konfirmasi untuk menghapus history
 event yang tampil di TUI. File `BASE.events.csv` dan `BASE.status.csv` tidak dihapus; saat

@@ -23,14 +23,6 @@ def method_rank(method):
         return len(METHOD_ORDER)
 
 
-def next_status(current):
-    try:
-        idx = STATUS_VALUES.index((current or "TODO").upper())
-    except ValueError:
-        return STATUS_VALUES[0]
-    return STATUS_VALUES[(idx + 1) % len(STATUS_VALUES)]
-
-
 def template_matches_prefix(template, prefix):
     """Segment-boundary path prefix match for sitemap -> endpoints filter."""
     if not prefix:

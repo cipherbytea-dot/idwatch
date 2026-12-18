@@ -4,9 +4,11 @@ from textual.app import ComposeResult
 from textual.binding import Binding
 from textual.containers import Vertical
 from textual.screen import ModalScreen, Screen
-from textual.widgets import DataTable, Input, Static
+from textual.widgets import DataTable, Input, OptionList, Static
+from textual.widgets.option_list import Option
 
 from ..sitemap import build_tree, total_counts, total_nodes
+from ..status import STATUS_VALUES
 from . import actions
 from .themes import ACCENT
 from .widgets import (
@@ -99,6 +101,41 @@ class ConfirmModal(ModalScreen):
 
     def action_confirm(self):
         self.dismiss(True)
+
+    def action_cancel(self):
+        self.dismiss(None)
+
+
+class StatusSelectModal(ModalScreen):
+    """Pick a worklist status with arrows; enter confirms and regroups."""
+
+    BINDINGS = [
+        Binding("escape", "cancel", "Batal", show=False),
+    ]
+
+    def __init__(self, current):
+        super().__init__()
+        self._current = (current or "TODO").upper()
+
+    def compose(self) -> ComposeResult:
+        with Vertical(id="notes-dialog"):
+            yield Static("Pilih Status", id="notes-title")
+            yield OptionList(
+                *[Option(name, id=name) for name in STATUS_VALUES],
+                id="status-options",
+            )
+            yield Static("\u2191/\u2193 pilih   enter: simpan   esc: batal")
+
+    def on_mount(self):
+        options = self.query_one("#status-options", OptionList)
+        try:
+            options.highlighted = STATUS_VALUES.index(self._current)
+        except ValueError:
+            pass
+        options.focus()
+
+    def on_option_list_option_selected(self, event: OptionList.OptionSelected):
+        self.dismiss(event.option.id)
 
     def action_cancel(self):
         self.dismiss(None)
@@ -308,7 +345,7 @@ class EndpointsScreen(_BaseScreen):
     SCREEN_LABEL = "Endpoints"
     LEGEND = [
         ("1-4/?", "screens"), ("/", "filter"), ("x", "status"),
-        ("enter", "regroup"), ("d", "detail"), ("n", "notes"),
+        ("enter", "detail"), ("n", "notes"),
         ("u", "TODO"), ("m", "method"), ("t", "tag"), ("c", "url"),
         ("C", "body"), ("q", "quit"),
     ]
@@ -317,8 +354,7 @@ class EndpointsScreen(_BaseScreen):
         Binding("t", "cycle_tag", "Tag filter", show=False),
         Binding("m", "cycle_method", "Method filter", show=False),
         Binding("u", "toggle_todo", "Only TODO", show=False),
-        Binding("x", "cycle_status", "Cycle status", show=False),
-        Binding("d", "toggle_detail", "Toggle detail", show=False),
+        Binding("x", "cycle_status", "Change status", show=False),
         Binding("n", "edit_notes", "Edit notes", show=False),
         Binding("c", "copy_url", "Copy URL", show=False),
         Binding("C", "copy_body", "Copy body", show=False),
@@ -404,19 +440,7 @@ class EndpointsScreen(_BaseScreen):
         self._show_selected()
 
     def on_data_table_row_selected(self, event: DataTable.RowSelected):
-        # Enter regroups the table by status and jumps to the selected row's
-        # status section (detail toggle moved to `d`).
-        self.action_regroup()
-
-    def action_regroup(self):
-        table = self.query_one("#table", BolaTable)
-        group = table.selected_group()
-        status = getattr(group, "status", "TODO") if group is not None else None
-        self.refresh_from_source(force=True)
-        if status is not None:
-            table = self.query_one("#table", BolaTable)
-            table.move_to_status(status)
-            self._show_selected()
+        self.action_toggle_detail()
 
     def action_toggle_detail(self):
         detail = self.query_one("#detail", DetailPanel)
@@ -468,10 +492,19 @@ class EndpointsScreen(_BaseScreen):
         group = table.selected_group()
         if group is None:
             return
-        new_status = actions.next_status(getattr(group, "status", "TODO"))
-        _source(self).set_status(group, new_status)
-        self.notify(f"status: {new_status}")
-        self.refresh_from_source(force=True)
+        current = getattr(group, "status", "TODO") or "TODO"
+
+        def apply(status):
+            if status is None:
+                return
+            _source(self).set_status(group, status)
+            self.notify(f"status: {status}")
+            self.refresh_from_source(force=True)
+            table = self.query_one("#table", BolaTable)
+            table.move_to_status(status)
+            self._show_selected()
+
+        self.app.push_screen(StatusSelectModal(current), apply)
 
     def action_edit_notes(self):
         table = self.query_one("#table", BolaTable)
@@ -751,17 +784,17 @@ HELP_TEXT = """\
 
 [bold]Endpoints[/]
   \u2191/\u2193  Move cursor
-  enter  Regroup dan loncat ke section status baris terpilih
-  d  Toggle detail panel
+  enter  Tampilkan / sembunyikan detail panel
   /  Filter
   t  Tag filter (all/MT/BULK)   m  Method filter
-  x  Cycle status (TODO \u2192 VULN \u2192 SAFE \u2192 TESTED \u2192 SKIP)
+  x  Buka pilihan status (TODO/VULN/SAFE/TESTED/SKIP);
+     \u2191/\u2193 pilih, enter simpan. Baris langsung regroup ke
+     section status barunya.
   n  Edit notes            u  Toggle "only TODO" filter
   c  Copy example_url      C  Copy example_body
 
   Tabel dikelompokkan per status (atas \u2192 bawah):
-  TODO, VULN, SAFE, TESTED, SKIP. Setelah x, tekan enter untuk
-  regroup dan loncat ke section status baris tersebut.
+  TODO, VULN, SAFE, TESTED, SKIP.
 
 [bold]Workflow[/]
   1. Test the candidate manually in Burp Repeater (tool stays passive).

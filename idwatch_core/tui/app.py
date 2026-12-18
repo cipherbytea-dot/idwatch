@@ -129,6 +129,11 @@ NotesModal {
 #notes-hint {
     color: #565f89;
 }
+#status-options {
+    height: auto;
+    max-height: 10;
+    margin: 1 0;
+}
 ScopeOverlay {
     align: center middle;
 }
