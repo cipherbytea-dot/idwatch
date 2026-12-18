@@ -1,0 +1,611 @@
+"""Custom widgets for the idwatch TUI."""
+import time
+
+from rich.console import Group as RichGroup
+from rich.syntax import Syntax
+from rich.text import Text
+from textual.binding import Binding
+from textual.containers import Horizontal, Vertical
+from textual.widgets import DataTable, Static, Tree
+
+from .themes import (
+    ACCENT, DIMMED, ERROR, SEED_MATCH, STATUS_STYLE, TEXT,
+    method_color, method_text, status_text,
+)
+
+MAX_JSON_DISPLAY = 4000
+METHOD_HEADER_STYLE = "bold #7aa2f7"
+
+
+def _clip(text, limit=MAX_JSON_DISPLAY):
+    text = text or ""
+    if len(text) <= limit:
+        return text
+    return text[:limit] + "\n... [truncated]"
+
+
+def _fit(text, width):
+    """Truncate text to width cells with an ellipsis when needed."""
+    text = text or ""
+    if width <= 1:
+        return "\u2026"
+    if len(text) <= width:
+        return text
+    return text[:width - 1] + "\u2026"
+
+
+def legend_text(items):
+    """Compact one-line key legend: key in accent, label dimmed."""
+    out = Text()
+    for index, (key, label) in enumerate(items):
+        if index:
+            out.append("  ")
+        out.append(key, style=f"bold {ACCENT}")
+        out.append(f":{label}", style=DIMMED)
+    return out
+
+
+def title_text(screen, info, count=None):
+    """Panel border title, k9s-style: Screen (filter) [N]."""
+    title = Text()
+    title.append(screen, style=f"bold {ACCENT}")
+    title.append(" ")
+    title.append(f"({info})", style=SEED_MATCH)
+    if count is not None:
+        title.append(" ")
+        title.append(f"[{count}]", style=TEXT)
+    return title
+
+
+class SessionHeader(Vertical):
+    """Two-line session summary and worklist progress counters."""
+
+    def __init__(self, **kwargs):
+        super().__init__(**kwargs)
+        self._last_key = None
+
+    def compose(self):
+        yield Static("", id="session-line1")
+        yield Static("", id="session-line2")
+
+    def refresh_from_source(self, source):
+        try:
+            values = source.scope_values()
+        except Exception:
+            values = getattr(source, "scopes", []) or []
+        scope = ", ".join(values) if values else "-"
+        seeds = len(source.seeds())
+        groups = len(source.state.groups)
+        counts = source.status_counts()
+
+        line1 = Text()
+        line1.append("mode ", style=DIMMED)
+        line1.append(str(source.mode or "").upper(), style=f"bold {ACCENT}")
+        line1.append("  ")
+        line1.append("seeds ", style=DIMMED)
+        line1.append(str(seeds), style=SEED_MATCH)
+        line1.append("  ")
+        line1.append("events ", style=DIMMED)
+        line1.append(str(source.event_count), style=SEED_MATCH)
+        line1.append("  ")
+        line1.append("groups ", style=DIMMED)
+        line1.append(str(groups), style=SEED_MATCH)
+        line1.append("  ")
+        line1.append("scope ", style=DIMMED)
+        line1.append(scope, style=TEXT)
+
+        line2 = Text()
+        for index, name in enumerate(("TODO", "TESTED", "VULN", "SAFE", "SKIP")):
+            if index:
+                line2.append("  ")
+            line2.append(f"{name.lower()} ", style=DIMMED)
+            line2.append(str(counts[name]), style=STATUS_STYLE.get(name, DIMMED))
+
+        key = (line1.plain, line2.plain)
+        if key == self._last_key:
+            return
+        self._last_key = key
+        self.query_one("#session-line1", Static).update(line1)
+        self.query_one("#session-line2", Static).update(line2)
+
+
+class FooterBar(Horizontal):
+    """Thin footer: active-screen pill, status message, local clock."""
+
+    def __init__(self, **kwargs):
+        super().__init__(**kwargs)
+        self._last_key = None
+
+    def compose(self):
+        yield Static("", id="screen-pill")
+        yield Static("i:seed o:scope 4:Sitemap", id="global-keys")
+        yield Static("", id="footer-msg")
+        yield Static("", id="clock")
+
+    def update_info(self, pill, message):
+        clock = time.strftime("%H:%M:%S")
+        key = (pill, message, clock)
+        if key == self._last_key:
+            return
+        self._last_key = key
+        self.query_one("#screen-pill", Static).update(pill)
+        self.query_one("#footer-msg", Static).update(message)
+        self.query_one("#clock", Static).update(clock)
+
+
+class BolaTable(DataTable):
+    """Grouped BOLA candidates with method-group header rows and status."""
+
+    def __init__(self, **kwargs):
+        kwargs.setdefault("zebra_stripes", True)
+        kwargs.setdefault("cursor_type", "row")
+        kwargs.setdefault("cell_padding", 1)
+        kwargs.setdefault("header_height", 1)
+        kwargs.setdefault("show_row_labels", False)
+        super().__init__(**kwargs)
+        self.groups = []
+        self.rows_meta = []       # ("group", Group) or ("header", method)
+        self._last_groups = []
+        self._last_show_headers = True
+        self._last_width = 0
+
+    def on_mount(self):
+        self.add_columns("#", "Method", "Path", "Loc", "Seeds", "Status")
+
+    def on_resize(self, event):
+        width = self.size.width
+        if width and width != self._last_width and self._last_groups:
+            self._last_width = width
+            self._render(self._last_groups, self._last_show_headers)
+
+    def populate(self, groups, show_method_headers=True):
+        self._last_groups = list(groups)
+        self._last_show_headers = show_method_headers
+        self._last_width = self.size.width or 0
+        self._render(self._last_groups, show_method_headers)
+
+    def _current_key(self):
+        group = self.selected_group()
+        if group is None:
+            return None
+        return (group.method, group.template, group.body_keys, group.query_keys)
+
+    def _render(self, groups, show_method_headers):
+        selected_key = self._current_key()
+        self.clear()
+        self.rows_meta = []
+        self.groups = list(groups)
+        # Use this table's own width: it lives inside the bordered panel, so
+        # app width would overshoot by the border/padding columns.
+        width = self.size.width
+        if not isinstance(width, int) or width <= 0:
+            try:
+                width = max(20, self.app.size.width - 4)
+            except Exception:
+                width = 100
+        seeds_width = 12 if width >= 110 else 10
+        # 6 columns * (2*cell_padding=2) = 12; fixed content #, method, loc,
+        # status ~22; keep 2 cells spare for border/scrollbar.
+        path_width = max(12, min(width - 34 - seeds_width, 140))
+
+        counts = {}
+        for g in self.groups:
+            counts[(g.method or "").upper()] = counts.get((g.method or "").upper(), 0) + 1
+
+        current_method = None
+        restore_row = None
+        number = 0
+        for g in self.groups:
+            method = (g.method or "").upper()
+            if show_method_headers and method != current_method:
+                current_method = method
+                self.add_row(
+                    Text(""),
+                    Text(""),
+                    Text(f"\u2500\u2500 {method} ({counts.get(method, 0)}) \u2500\u2500",
+                         style=METHOD_HEADER_STYLE),
+                    Text(""), Text(""), Text(""),
+                    height=1,
+                )
+                self.rows_meta.append(("header", method))
+            number += 1
+            seeds = g.matched_seed or ""
+            row_index = len(self.rows_meta)
+            self.add_row(
+                Text(str(number), style=DIMMED),
+                method_text(g.method),
+                Text(_fit(g.template or "", path_width), style=TEXT),
+                Text(g.id_location or "-", style=DIMMED),
+                Text(_fit(seeds, seeds_width), style=SEED_MATCH),
+                status_text(getattr(g, "status", "TODO")),
+                height=1,
+            )
+            self.rows_meta.append(("group", g))
+            key = (g.method, g.template, g.body_keys, g.query_keys)
+            if selected_key is not None and key == selected_key:
+                restore_row = row_index
+
+        if self.groups:
+            if restore_row is None:
+                restore_row = next(
+                    (i for i, (kind, _) in enumerate(self.rows_meta) if kind == "group"),
+                    0,
+                )
+            self.move_cursor(row=min(restore_row, len(self.rows_meta) - 1), animate=False)
+
+    def selected_group(self):
+        if not self.groups or not self.rows_meta:
+            return None
+        row = self.cursor_row
+        if not (0 <= row < len(self.rows_meta)):
+            return None
+        kind, value = self.rows_meta[row]
+        if kind == "group":
+            return value
+        # Cursor on a method header: pick the next group row, else previous.
+        for i in range(row + 1, len(self.rows_meta)):
+            if self.rows_meta[i][0] == "group":
+                return self.rows_meta[i][1]
+        for i in range(row - 1, -1, -1):
+            if self.rows_meta[i][0] == "group":
+                return self.rows_meta[i][1]
+        return None
+
+
+class DetailPanel(Static):
+    """Selected endpoint detail: path, keys, hints, example URL/body, metadata."""
+
+    def on_mount(self):
+        self.border_title = Text("Detail", style=f"bold {ACCENT}")
+
+    def _keys_text(self, group):
+        loc = (group.id_location or "").lower()
+        qkeys = list(group.query_keys or ())
+        bkeys = list(group.body_keys or ())
+        if loc == "path":
+            return "(path)"
+        if loc == "query":
+            return ", ".join(qkeys) or "(query)"
+        if loc == "body":
+            return ", ".join(bkeys) or "(body)"
+        parts = []
+        if "path" in (group._locations or set()):
+            parts.append("(path)")
+        for k in qkeys:
+            if k not in parts:
+                parts.append(k)
+        for k in bkeys:
+            if k not in parts:
+                parts.append(k)
+        return ", ".join(parts) if parts else "-"
+
+    def show_group(self, group):
+        if group is None:
+            self.update(Text("No endpoint selected.", style=DIMMED))
+            return
+        header = Text()
+        header.append_text(method_text(group.method))
+        header.append("  ")
+        header.append("path: ", style=DIMMED)
+        header.append(group.template or "", style=TEXT)
+
+        meta = Text(
+            f"loc={group.id_location or '-'}  "
+            f"http_status={group.http_status}  len={group.resp_len}  "
+            f"source={group.source}",
+            style=DIMMED,
+        )
+        status_line = Text("status: ")
+        status_line.append_text(status_text(getattr(group, "status", "TODO")))
+        notes = getattr(group, "notes", "") or ""
+        if notes:
+            status_line.append("  ")
+            status_line.append("notes: ", style=DIMMED)
+            status_line.append(notes, style=TEXT)
+
+        keys = Text("keys: ", style=DIMMED)
+        keys.append(self._keys_text(group), style=ACCENT)
+
+        seeds = Text(f"seeds: {group.matched_seed or '-'}", style=SEED_MATCH)
+
+        parts = [header, meta, status_line, keys, seeds]
+        tags = group.tags or set()
+        if "mismatch-test" in tags:
+            parts.append(Text(
+                "hint: mismatch-test \u2014 seed muncul di path DAN body; "
+                "uji beda nilai path vs body",
+                style="bold #f7768e",
+            ))
+        if "bulk" in tags:
+            parts.append(Text(
+                "hint: bulk \u2014 seed muncul di dalam array JSON",
+                style="#e0af68",
+            ))
+        if group.example_url:
+            parts.append(Text("example_url:", style=DIMMED))
+            parts.append(Text(group.example_url, style=ACCENT))
+        if group.body_template:
+            parts.append(Text("body_template:", style=DIMMED))
+            parts.append(Syntax(_clip(group.body_template), "json", theme="monokai", word_wrap=True))
+        if group.example_body:
+            parts.append(Text("example_body:", style=DIMMED))
+            parts.append(Syntax(_clip(group.example_body), "json", theme="monokai", word_wrap=True))
+        parts.append(Text(
+            f"first_seen={group.first_seen}  last_seen={group.last_seen}", style=DIMMED
+        ))
+        self.update(RichGroup(*parts))
+
+
+class SitemapPanel(Tree):
+    """Candidate-only sitemap tree: host -> segments -> template -> method."""
+
+    BINDINGS = [
+        Binding("enter", "toggle_node", "Expand/collapse"),
+    ]
+
+    def __init__(self, **kwargs):
+        super().__init__("sitemap", **kwargs)
+        self.show_root = False
+        self._last_roots = []
+        self._populated = False
+        self._nodes_by_key = {}
+
+    @staticmethod
+    def _is_method(node):
+        return getattr(node, "kind", "") == "method"
+
+    def _render_label(self, node):
+        counts = getattr(node, "counts", {}) or {}
+        if self._is_method(node):
+            status = (getattr(node, "status", "TODO") or "TODO").upper()
+            label = Text()
+            label.append(
+                str(getattr(node, "method", "") or ""),
+                style=STATUS_STYLE.get(status, DIMMED),
+            )
+            label.append(f"  {status}", style=STATUS_STYLE.get(status, DIMMED))
+            return label
+        text = (
+            f"{node.label}  ({counts.get('endpoints', 0)} endpoint \u2502 "
+            f"todo={counts.get('todo', 0)} vuln={counts.get('vuln', 0)} "
+            f"tested={counts.get('tested', 0)} safe={counts.get('safe', 0)} "
+            f"skip={counts.get('skip', 0)})"
+        )
+        if counts.get("vuln", 0) > 0:
+            return Text(text, style=f"bold {ERROR}")
+        return Text(text, style=TEXT)
+
+    def _collect_state(self):
+        expanded = set()
+        selected = None
+        node = self.cursor_node
+        if node is not None and node.data is not None:
+            selected = getattr(node.data, "key", None)
+        stack = list(self.root.children)
+        while stack:
+            item = stack.pop()
+            data = item.data
+            if data is not None and item.is_expanded:
+                key = getattr(data, "key", None)
+                if key is not None:
+                    expanded.add(key)
+            stack.extend(item.children)
+        return expanded, selected
+
+    def _add_sitemap_node(self, parent, node, expanded_keys, first_populate):
+        if node.kind == "method":
+            tree_node = parent.add_leaf(self._render_label(node), data=node)
+        else:
+            key = getattr(node, "key", None)
+            if first_populate:
+                expand = node.depth <= 1
+            else:
+                expand = key in expanded_keys
+            tree_node = parent.add(
+                self._render_label(node), data=node, expand=expand,
+            )
+        self._nodes_by_key[getattr(node, "key", None)] = tree_node
+        for child in node.children:
+            self._add_sitemap_node(tree_node, child, expanded_keys, first_populate)
+
+    def populate(self, roots):
+        self._last_roots = list(roots)
+        expanded_keys, selected_key = self._collect_state()
+        first_populate = not self._populated
+        self.clear()
+        self._nodes_by_key = {}
+        self.root.expand()
+        for root in roots:
+            self._add_sitemap_node(self.root, root, expanded_keys, first_populate)
+        self._populated = True
+        # Ensure Textual assigns line numbers to freshly added nodes before
+        # restoring the cursor; move_cursor relies on node._line.
+        _ = self._tree_lines
+        target = self._nodes_by_key.get(selected_key)
+        if target is None and self.root.children:
+            target = self.root.children[0]
+        if target is not None:
+            try:
+                self.move_cursor(target)
+            except Exception:
+                pass
+
+    def selected_sitemap_node(self):
+        node = self.cursor_node
+        if node is None:
+            return None
+        return node.data
+
+
+class SeedPanel(Tree):
+    """Object-centric coverage: seed -> endpoints referencing it."""
+
+    BINDINGS = [
+        Binding("enter", "toggle_node", "Expand/collapse"),
+    ]
+
+    def __init__(self, **kwargs):
+        super().__init__("seeds", **kwargs)
+        self.show_root = False
+
+    def populate(self, coverage):
+        # Preserve highlighted and expanded seeds across live refreshes.
+        current = None
+        node = self.cursor_node
+        if node is not None and node.data:
+            current = node.data
+        expanded = set()
+        for child in self.root.children:
+            if child.data and child.is_expanded:
+                expanded.add(child.data)
+        self.clear()
+        self.root.expand()
+        restore = None
+        for seed in sorted(coverage):
+            items = coverage[seed]
+            seed_node = self.root.add(
+                Text(f"{seed}  ({len(items)} endpoints)", style=SEED_MATCH),
+                data=seed,
+                expand=seed in expanded,
+            )
+            for method, template, _tags in items:
+                label = Text()
+                label.append(f"{method:<6} ", style=f"bold {method_color(method)}")
+                label.append(template or "", style=TEXT)
+                seed_node.add_leaf(label, data=seed)
+            if seed == current:
+                restore = seed_node
+        if restore is not None:
+            self.move_cursor(restore)
+
+    def selected_seed(self):
+        node = self.cursor_node
+        if node is None:
+            return None
+        # Walk up until a node carrying a seed value is found.
+        while node is not None and not node.data:
+            node = node.parent
+        return node.data if node is not None else None
+
+
+FRESH_WINDOW_SECONDS = 2.0
+FRESH_BG = " on #2a2e42"
+
+
+class EventLog(DataTable):
+    """Live event feed. Matched rows are highlighted, skipped rows dimmed."""
+
+    def __init__(self, **kwargs):
+        kwargs.setdefault("zebra_stripes", False)
+        kwargs.setdefault("cursor_type", "row")
+        kwargs.setdefault("cell_padding", 1)
+        kwargs.setdefault("header_height", 1)
+        kwargs.setdefault("show_row_labels", False)
+        super().__init__(**kwargs)
+        self.events = []
+        self._rendered = 0
+        self._fresh_until = {}
+        self._last_width = 0
+
+    def on_mount(self):
+        self.add_columns("Time", "Method", "Path", "Seed", "HTTP", "Result")
+
+    def on_resize(self, event):
+        width = self.size.width
+        if width and width != self._last_width and self.events:
+            self._last_width = width
+            cursor = self.cursor_row
+            self.rebuild(self.events)
+            if self.events:
+                self.move_cursor(row=min(cursor, len(self.events) - 1), animate=False)
+
+    def _fit_widths(self):
+        width = self.size.width
+        if not isinstance(width, int) or width <= 0:
+            try:
+                width = max(20, self.app.size.width - 4)
+            except Exception:
+                width = 100
+        seed_width = 14 if width >= 110 else 10
+        # 6 columns * (2*cell_padding=2) = 12; fixed content Time 8, Method 6,
+        # HTTP 3, Result 12; 2 cells spare.
+        path_width = max(12, min(width - 12 - 8 - 6 - 3 - 12 - seed_width - 2, 120))
+        return path_width, seed_width
+
+    @staticmethod
+    def _event_time(raw):
+        raw = str(raw or "")
+        if len(raw) >= 19 and raw[10] == "T":
+            return raw[11:19]
+        return raw[-8:]
+
+    def _row_cells(self, event, fresh=False):
+        def st(style):
+            return style + FRESH_BG if fresh else style
+
+        path_width, seed_width = self._fit_widths()
+        ts = self._event_time(event.get("timestamp"))
+        if event.get("matched"):
+            method_style = st(f"bold {method_color(event.get('method', ''))}")
+            template_style = st(TEXT)
+            seed_style = st(SEED_MATCH)
+            tag = "match"
+            tag_style = st(TEXT)
+        else:
+            method_style = st(DIMMED)
+            template_style = st(DIMMED)
+            seed_style = st(DIMMED)
+            tag = event.get("reason") or "skip"
+            tag_style = st(DIMMED)
+        return (
+            Text(_fit(ts, 8), style=st(DIMMED)),
+            Text(_fit((event.get("method") or "").upper(), 6), style=method_style),
+            Text(_fit(event.get("template") or "", path_width), style=template_style),
+            Text(_fit(event.get("seed") or "-", seed_width), style=seed_style),
+            Text(_fit(str(event.get("http_status") or ""), 3), style=template_style),
+            Text(_fit(tag, 12), style=tag_style),
+        )
+
+    def rebuild(self, events):
+        self.clear()
+        self._fresh_until = {}
+        self.events = list(events)
+        for event in self.events:
+            self.add_row(*self._row_cells(event), height=1)
+        self._rendered = len(self.events)
+        self._last_width = self.size.width or 0
+
+    def append_new(self, events, follow=True):
+        self.events = list(events)
+        if len(self.events) < self._rendered:
+            self.rebuild(self.events)
+            return
+        added = False
+        now = time.monotonic()
+        for event in self.events[self._rendered:]:
+            row_index = self.row_count
+            self._fresh_until[row_index] = now + FRESH_WINDOW_SECONDS
+            self.add_row(*self._row_cells(event, fresh=True), height=1)
+            added = True
+        self._rendered = len(self.events)
+        if added:
+            # Short highlight for freshly arrived rows, then redraw dimmer.
+            self.set_timer(FRESH_WINDOW_SECONDS + 0.05, self._expire_fresh)
+        if follow and self.row_count:
+            self.move_cursor(row=self.row_count - 1, animate=False)
+            self.scroll_end(animate=False)
+
+    def _expire_fresh(self):
+        if not self._fresh_until:
+            return
+        now = time.monotonic()
+        remaining = {i: t for i, t in self._fresh_until.items() if t > now}
+        if len(remaining) == len(self._fresh_until):
+            return
+        self._fresh_until = remaining
+        cursor = self.cursor_row if self.row_count else 0
+        self.clear()
+        for i, event in enumerate(self.events):
+            self.add_row(*self._row_cells(event, fresh=i in self._fresh_until), height=1)
+        if self.events:
+            self.move_cursor(row=min(cursor, len(self.events) - 1), animate=False)
