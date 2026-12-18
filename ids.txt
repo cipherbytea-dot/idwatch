@@ -1,0 +1,2 @@
+# Contoh seed ID — satu nilai penuh per baris. Baris kosong dan komentar # diabaikan.
+1042
