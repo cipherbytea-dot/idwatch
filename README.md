@@ -22,7 +22,13 @@ python3 idwatch.py --scope https://target.com/api --id 1042 --out out/report --t
 # 3. Browse via Burp Proxy → event masuk live di TUI
 #    Tekan q → report final: out/report.events.csv, out/report.csv,
 #    out/report.xlsx, out/report.sitemap.csv
+
+# Alternatif otomatis + resume per target:
+# ./script.sh start --scope https://target.com/api --out out/report
+# ./script.sh
 ```
+
+> Workflow nyaman dengan penyimpanan sesi per target: lihat [Script Sesi Otomatis](#script-sesi-otomatis-scriptsh).
 
 ---
 
@@ -116,6 +122,55 @@ python3 idwatch.py tui --out out/report [--ids-file ids.txt]
 Membaca `out/report.events.csv`, `out/report.status.csv`, dan `out/report.scope.txt` tanpa
 ingest server. Edit status/notes/seed/scope persisten; edit seed/scope dari viewer berlaku
 untuk sesi live berikutnya.
+
+---
+
+## Script Sesi Otomatis (`script.sh`)
+
+Wrapper Bash untuk memulai dan melanjutkan sesi per target tanpa mengetik ulang flag.
+Script hanya membungkus `idwatch.py`; tidak mengubah logika core dan tidak pernah mengirim
+request ke target.
+
+```bash
+# Sesi 1: nama sesi otomatis dari host scope -> out/api.alpha.com/report
+./script.sh start --scope https://api.alpha.com --ids-file ids.txt
+
+# Sesi 2 dan seterusnya: lanjutkan sesi terakhir (default TUI)
+./script.sh
+
+# Target lain: folder sesi terpisah, tidak saling menimpa
+./script.sh start --name beta --scope https://api.beta.com
+
+# Daftar sesi, resume target tertentu, atau mode CLI tanpa TUI
+./script.sh list
+./script.sh resume beta
+./script.sh --name beta
+./script.sh --no-tui
+./script.sh --help
+```
+
+Perilaku script:
+- `start` menyimpan scope ke `BASE.scope.txt` milik target, menyimpan opsi non-scope ke
+  `BASE.session.args`, dan mencatat sesi terakhir di `out/.last_session`.
+- Base default tiap target: `out/<nama>/report`; `--out BASE` bisa dipakai untuk override.
+  Registry sesi ada di `out/.sessions/` (semua di dalam `out/` yang di-ignore Git).
+- Nama sesi otomatis diambil dari host scope pertama (mis. `https://api.alpha.com` →
+  `api.alpha.com`). Gunakan `--name NAMA` untuk nama khusus.
+- Target berbeda otomatis memakai folder berbeda untuk `events`, `status`, `scope`, `sitemap`,
+  dan `xlsx`; tidak ada file target yang saling menimpa.
+- Jika nama/base sudah dipakai dengan scope berbeda, script menolak menimpa. Gunakan
+  `--name`/`--out` lain, atau hapus file scope/sesi lama jika memang ingin reset.
+- `start` ulang dengan nama dan scope sama memperbarui konfigurasi sesi; events, worklist,
+  status, dan sitemap target tersebut tetap kumulatif.
+- Seed dibaca dari `--ids-file` (default `ids.txt`) atau hasil tambah `i` di TUI; scope
+  ditambah/dihapus lewat `o` mengubah `BASE.scope.txt` target itu dan ikut persisten.
+- `--ids-file` boleh global atau per target (`--ids-file out/beta/ids.txt`); script tidak
+  menimpa file seed.
+- `--no-tui` menjalankan mode CLI biasa untuk sesi itu tanpa mengubah konfigurasi tersimpan.
+
+Opsi `start`: `--scope VALUE` (boleh diulang), `--name NAMA`, `--out BASE`, `--ids-file PATH`,
+`--id [label=]VALUE`, `--include REGEX`, `--exclude REGEX`, `--port PORT`, `--max-body BYTES`,
+`--proxy-only`, `--learn`, `--no-tui`. Opsi lain di luar daftar ini ditolak dengan pesan error.
 
 ---
 
