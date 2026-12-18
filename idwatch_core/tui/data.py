@@ -1,0 +1,142 @@
+"""Read-only data bridge between idwatch core state and the TUI.
+
+Traffic/report files are never written from here. Permitted runtime writes:
+- user-authored status sidecar (BASE.status.csv) via StatusStore
+- seed additions to the configured ids-file (TUI key i)
+- scope list persistence to BASE.scope.txt (TUI key o)
+"""
+from collections import deque
+
+from ..status import key_string
+
+LIVE = "live"
+VIEWER = "viewer"
+
+
+class TUIDataSource:
+    def __init__(self, mode, state, seed_store=None, scopes=None, max_events=2000,
+                 status_store=None, scope_store=None, ids_file="ids.txt"):
+        self.mode = mode
+        self.state = state
+        self.seed_store = seed_store
+        self.scopes = list(scopes or [])
+        self.scope_store = scope_store
+        self.ids_file = ids_file
+        self.status_store = status_store
+        self._events = deque(maxlen=max_events)
+        self.event_count = 0
+        self.matched_count = 0
+        if self.status_store is not None:
+            self.status_store.merge_into_groups(state.groups.values())
+
+    # --- ingest thread side (in-memory only) -------------------------------
+
+    def record_event(self, event):
+        """Append one display-only event. Never persisted from the TUI."""
+        self._events.append(event)
+        self.event_count += 1
+        if event.get("matched"):
+            self.matched_count += 1
+
+    def sync_groups(self):
+        """Apply persisted status/notes to groups (including newly arrived ones)."""
+        if self.status_store is not None:
+            self.status_store.merge_into_groups(self.state.groups.values())
+
+    # --- user-authored status sidecar (allowed runtime write) --------------
+
+    def set_status(self, group, status):
+        group.status = status
+        if self.status_store is not None:
+            self.status_store.set_for(group, status=status)
+
+    def set_notes(self, group, notes):
+        group.notes = notes
+        if self.status_store is not None:
+            self.status_store.set_for(group, notes=notes)
+
+    # --- seed/scope editing (allowed runtime writes) -----------------------
+
+    def scope_items(self):
+        if self.scope_store is not None:
+            return self.scope_store.items()
+        return [(scope, "cli") for scope in self.scopes]
+
+    def scope_values(self):
+        if self.scope_store is not None:
+            return self.scope_store.raw_values()
+        return list(self.scopes)
+
+    def add_seed(self, raw):
+        if self.seed_store is None:
+            return False, "invalid", "seed store tidak tersedia"
+        return self.seed_store.add_seed(raw)
+
+    def scope_add(self, raw):
+        if self.scope_store is None:
+            return False, "scope store tidak tersedia"
+        return self.scope_store.add(raw)
+
+    def scope_remove(self, index):
+        if self.scope_store is None:
+            return False, "scope store tidak tersedia"
+        return self.scope_store.remove(index)
+
+    # --- UI side -----------------------------------------------------------
+
+    def groups(self):
+        self.sync_groups()
+        return self.state.sorted_groups()
+
+    def coverage(self):
+        """seed -> list of (method, template, tags), sorted by template."""
+        out = {}
+        for seed, endpoints in self.state.coverage.items():
+            items = []
+            for key in endpoints:
+                method, template, _body_keys, _query_keys = key
+                group = self.state.groups.get(key)
+                tags = group.tags if group is not None else set()
+                items.append((method, template, tags))
+            # Dedup identical (method, template) endpoints defensively.
+            seen = set()
+            unique = []
+            for item in sorted(items, key=lambda x: (x[1], x[0])):
+                marker = (item[0], item[1])
+                if marker in seen:
+                    continue
+                seen.add(marker)
+                unique.append(item)
+            out[seed] = unique
+        return out
+
+    def events(self):
+        return list(self._events)
+
+    def seeds(self):
+        if self.seed_store is not None:
+            return self.seed_store.snapshot()
+        found = set()
+        for g in self.state.groups.values():
+            found.update(g._seeds)
+        return {seed: "id" for seed in sorted(found)}
+
+    def status_counts(self):
+        counts = {"TODO": 0, "TESTED": 0, "VULN": 0, "SAFE": 0, "SKIP": 0}
+        for g in self.state.groups.values():
+            status = (getattr(g, "status", "TODO") or "TODO").upper()
+            if status not in counts:
+                status = "TODO"
+            counts[status] += 1
+        return counts
+
+    def snapshot(self):
+        """Cheap signature used by screens to skip redundant redraws."""
+        groups = self.state.groups
+        hits = sum(g.hits for g in groups.values())
+        counts = self.status_counts()
+        return (
+            len(groups), hits, len(self._events),
+            counts["TODO"], counts["TESTED"], counts["VULN"],
+            counts["SAFE"], counts["SKIP"],
+        )
