@@ -1,0 +1,735 @@
+"""Textual screens: Endpoints, Coverage, Events, Sitemap, Help."""
+from rich.text import Text
+from textual.app import ComposeResult
+from textual.binding import Binding
+from textual.containers import Vertical
+from textual.screen import ModalScreen, Screen
+from textual.widgets import DataTable, Input, Static
+
+from ..sitemap import build_tree, total_counts, total_nodes
+from . import actions
+from .themes import ACCENT
+from .widgets import (
+    BolaTable, DetailPanel, EventLog, FooterBar, SeedPanel, SessionHeader,
+    SitemapPanel, _fit, legend_text, title_text,
+)
+
+
+def _source(screen):
+    return screen.app.source
+
+
+class NotesModal(ModalScreen):
+    """Simple modal input for editing one candidate's notes."""
+
+    BINDINGS = [
+        Binding("escape", "cancel", "Cancel", show=False),
+    ]
+
+    def __init__(self, current, title):
+        super().__init__()
+        self._current = current or ""
+        self._title = title
+
+    def compose(self) -> ComposeResult:
+        with Vertical(id="notes-dialog"):
+            yield Static(self._title, id="notes-title")
+            yield Input(value=self._current, id="notes-input")
+            yield Static("enter: simpan   esc: batal", id="notes-hint")
+
+    def on_mount(self):
+        self.query_one("#notes-input", Input).focus()
+
+    def on_input_submitted(self, event: Input.Submitted):
+        self.dismiss(event.value)
+
+    def action_cancel(self):
+        self.dismiss(None)
+
+
+class InputModal(ModalScreen):
+    """Generic single-line modal input (seed add, scope add)."""
+
+    BINDINGS = [
+        Binding("escape", "cancel", "Cancel", show=False),
+    ]
+
+    def __init__(self, title, placeholder=""):
+        super().__init__()
+        self._title = title
+        self._placeholder = placeholder
+
+    def compose(self) -> ComposeResult:
+        with Vertical(id="notes-dialog"):
+            yield Static(self._title, id="notes-title")
+            yield Input(placeholder=self._placeholder, id="notes-input")
+            yield Static("enter: simpan   esc: batal", id="notes-hint")
+
+    def on_mount(self):
+        self.query_one("#notes-input", Input).focus()
+
+    def on_input_submitted(self, event: Input.Submitted):
+        self.dismiss(event.value)
+
+    def action_cancel(self):
+        self.dismiss(None)
+
+
+class ScopeOverlay(ModalScreen):
+    """Overlay listing active scopes (cli/file), add/remove with persistence."""
+
+    BINDINGS = [
+        Binding("escape", "close", "Tutup", show=False),
+        Binding("a", "add_scope", "Tambah", show=False),
+        Binding("d", "delete_scope", "Hapus", show=False),
+    ]
+
+    def compose(self) -> ComposeResult:
+        with Vertical(id="scope-dialog"):
+            yield Static(
+                "Scope Aktif  (a: tambah  d: hapus  esc: tutup)",
+                id="scope-title",
+            )
+            yield DataTable(id="scope-table")
+            yield Static(
+                "Perubahan berlaku mulai traffic berikutnya; "
+                "baris worklist lama tetap.",
+                id="scope-hint",
+            )
+
+    def on_mount(self):
+        table = self.query_one("#scope-table", DataTable)
+        table.cursor_type = "row"
+        table.add_columns("#", "Scope", "Source")
+        self._populate()
+        table.focus()
+
+    def _is_viewer(self):
+        return getattr(self.app.source, "mode", "") == "viewer"
+
+    def _items(self):
+        try:
+            return list(self.app.source.scope_items())
+        except Exception:
+            return []
+
+    def _populate(self):
+        table = self.query_one("#scope-table", DataTable)
+        previous = table.cursor_row if table.row_count else 0
+        table.clear()
+        items = self._items()
+        for index, (raw, source) in enumerate(items):
+            table.add_row(str(index + 1), raw, source)
+        if items:
+            row = min(max(previous, 0), len(items) - 1)
+            try:
+                table.move_cursor(row=row, animate=False)
+            except Exception:
+                pass
+
+    def _selected_index(self):
+        items = self._items()
+        if not items:
+            return None
+        table = self.query_one("#scope-table", DataTable)
+        row = table.cursor_row
+        if row is None or row < 0 or row >= len(items):
+            return None
+        return row
+
+    def _toast_suffix(self):
+        return " (berlaku untuk sesi live berikutnya)" if self._is_viewer() else ""
+
+    def action_add_scope(self):
+        def apply(value):
+            if value is None:
+                return
+            raw = str(value).strip()
+            if not raw:
+                self.app.notify("scope tidak boleh kosong", severity="warning")
+                return
+            ok, msg = self.app.source.scope_add(raw)
+            if ok:
+                self.app.notify(
+                    "scope aktif mulai traffic berikutnya" + self._toast_suffix()
+                )
+            else:
+                self.app.notify(msg, severity="error")
+            self._populate()
+
+        self.app.push_screen(
+            InputModal(
+                "Tambah Scope (domain atau URL prefix):",
+                "vercel.com atau https://vercel.com/api",
+            ),
+            apply,
+        )
+
+    def action_delete_scope(self):
+        index = self._selected_index()
+        if index is None:
+            self.app.notify("tidak ada scope terpilih", severity="warning")
+            return
+        ok, msg = self.app.source.scope_remove(index)
+        if ok:
+            self.app.notify(
+                "scope dihapus; baris worklist lama tetap" + self._toast_suffix()
+            )
+        else:
+            self.app.notify(msg, severity="error")
+        self._populate()
+
+    def action_close(self):
+        self.dismiss(None)
+
+
+class _BaseScreen(Screen):
+    """Shared chrome: session header, key legend, bordered panel, footer."""
+
+    SCREEN_LABEL = "idwatch"
+    LEGEND = ()
+
+    def compose(self) -> ComposeResult:
+        yield SessionHeader(id="session")
+        yield Static(legend_text(self.LEGEND), id="keys")
+        panel = Vertical(id="panel")
+        initial = self.panel_title()
+        panel.border_title = initial
+        self._last_title = initial.markup if isinstance(initial, Text) else str(initial)
+        with panel:
+            yield from self.compose_body()
+        yield FooterBar(id="footer")
+
+    def compose_body(self) -> ComposeResult:  # pragma: no cover - overridden
+        return iter(())
+
+    def panel_title(self):
+        return title_text("idwatch", "all")
+
+    def footer_message(self):
+        return ""
+
+    def on_mount(self):
+        self.refresh_from_source()
+
+    def _set_title(self, title):
+        markup = title.markup if isinstance(title, Text) else str(title)
+        if markup == self._last_title:
+            return
+        self._last_title = markup
+        try:
+            self.query_one("#panel", Vertical).border_title = title
+        except Exception:
+            pass
+
+    def _set_footer(self, message):
+        try:
+            self.query_one("#footer", FooterBar).update_info(self.SCREEN_LABEL, message)
+        except Exception:
+            pass
+
+    def refresh_status(self):
+        try:
+            self.query_one("#session", SessionHeader).refresh_from_source(_source(self))
+        except Exception:
+            pass
+
+    def refresh_from_source(self):
+        # Help screen inherits this; data screens override it.
+        self.refresh_status()
+        self._set_title(self.panel_title())
+        self._set_footer(self.footer_message())
+
+
+class EndpointsScreen(_BaseScreen):
+    SCREEN_LABEL = "Endpoints"
+    LEGEND = [
+        ("1-4/?", "screens"), ("/", "filter"), ("s", "sort"),
+        ("x", "status"), ("n", "notes"), ("u", "TODO"),
+        ("m", "method"), ("t", "tag"), ("c", "url"),
+        ("C", "body"), ("enter", "detail"), ("q", "quit"),
+    ]
+    BINDINGS = [
+        Binding("slash", "open_filter", "Filter", show=False),
+        Binding("s", "cycle_sort", "Sort", show=False),
+        Binding("t", "cycle_tag", "Tag filter", show=False),
+        Binding("m", "cycle_method", "Method filter", show=False),
+        Binding("u", "toggle_todo", "Only TODO", show=False),
+        Binding("x", "cycle_status", "Cycle status", show=False),
+        Binding("n", "edit_notes", "Edit notes", show=False),
+        Binding("c", "copy_url", "Copy URL", show=False),
+        Binding("C", "copy_body", "Copy body", show=False),
+        Binding("shift+c", "copy_body", "Copy body", show=False),
+        Binding("escape", "close_filter", "Close filter", show=False),
+    ]
+
+    def __init__(self):
+        super().__init__()
+        self.sort_mode = "method-grouped"
+        self.tag_mode = "all"
+        self.method_mode = "all"
+        self.status_mode = "all"
+        self.filter_text = ""
+        self.prefix_filter = ""
+        self._sig = None
+
+    def compose_body(self):
+        yield BolaTable(id="table")
+        yield DetailPanel(id="detail")
+        yield Input(placeholder="filter path/method/seed/key/notes...", id="filter")
+
+    def panel_title(self):
+        return title_text("Endpoints", "all", 0)
+
+    def _filter_label(self):
+        parts = []
+        if self.prefix_filter:
+            parts.append(f"prefix:{self.prefix_filter}")
+        if self.filter_text:
+            parts.append(self.filter_text)
+        if self.method_mode != "all":
+            parts.append(self.method_mode)
+        if self.status_mode != "all":
+            parts.append(self.status_mode)
+        if self.tag_mode != "all":
+            parts.append(f"tag:{self.tag_mode}")
+        return _fit(" ".join(parts) if parts else "all", 48)
+
+    def on_mount(self):
+        self.prefix_filter = getattr(self.app, "endpoint_prefix", "") or ""
+        self.refresh_from_source(force=True)
+        self.query_one("#table", BolaTable).focus()
+
+    def set_prefix_filter(self, prefix):
+        self.prefix_filter = prefix or ""
+        self.refresh_from_source(force=True)
+
+    def refresh_from_source(self, force=False):
+        self.refresh_status()
+        source = _source(self)
+        source.sync_groups()
+        sig = (source.snapshot(), self.sort_mode, self.tag_mode,
+               self.method_mode, self.status_mode, self.filter_text,
+               self.prefix_filter)
+        if not force and sig == self._sig:
+            return
+        self._sig = sig
+        all_groups = source.groups()
+        groups = actions.filter_groups(
+            all_groups, self.filter_text, self.tag_mode,
+            self.method_mode, self.status_mode,
+        )
+        if self.prefix_filter:
+            groups = [
+                g for g in groups
+                if actions.template_matches_prefix(g.template, self.prefix_filter)
+            ]
+        groups = actions.sort_groups(groups, self.sort_mode)
+        show_headers = self.sort_mode == "method-grouped"
+        self.query_one("#table", BolaTable).populate(groups, show_method_headers=show_headers)
+        self._show_selected()
+        self._set_title(title_text("Endpoints", self._filter_label(), len(groups)))
+        if len(groups) == len(all_groups):
+            message = f"Viewing {len(groups)} groups \u00b7 sort {self.sort_mode}"
+        else:
+            message = (
+                f"Viewing {len(groups)}/{len(all_groups)} groups "
+                f"\u00b7 sort {self.sort_mode}"
+            )
+        self._set_footer(message)
+
+    def _show_selected(self):
+        group = self.query_one("#table", BolaTable).selected_group()
+        self.query_one("#detail", DetailPanel).show_group(group)
+
+    def on_data_table_row_highlighted(self, event: DataTable.RowHighlighted):
+        self._show_selected()
+
+    def on_data_table_row_selected(self, event: DataTable.RowSelected):
+        # Enter on the table toggles the detail panel. The filter Input keeps
+        # its own enter handling (Input.Submitted), so no priority binding.
+        self.action_toggle_detail()
+
+    def action_toggle_detail(self):
+        detail = self.query_one("#detail", DetailPanel)
+        detail.toggle_class("hidden")
+
+    def action_open_filter(self):
+        box = self.query_one("#filter", Input)
+        box.add_class("visible")
+        box.focus()
+
+    def action_close_filter(self):
+        box = self.query_one("#filter", Input)
+        if box.has_class("visible"):
+            box.remove_class("visible")
+            self.query_one("#table", BolaTable).focus()
+            return
+        if self.prefix_filter:
+            self.prefix_filter = ""
+            try:
+                self.app.endpoint_prefix = ""
+            except Exception:
+                pass
+            self.refresh_from_source(force=True)
+            return
+        self.query_one("#table", BolaTable).focus()
+
+    def on_input_submitted(self, event: Input.Submitted):
+        self.filter_text = event.value.strip()
+        self.action_close_filter()
+        self.refresh_from_source(force=True)
+
+    def action_cycle_sort(self):
+        self.sort_mode = actions.next_value(actions.SORT_MODES, self.sort_mode)
+        self.notify(f"sort: {self.sort_mode}")
+        self.refresh_from_source(force=True)
+
+    def action_cycle_tag(self):
+        self.tag_mode = actions.next_value(actions.TAG_MODES, self.tag_mode)
+        self.notify(f"tag: {self.tag_mode}")
+        self.refresh_from_source(force=True)
+
+    def action_cycle_method(self):
+        self.method_mode = actions.next_value(actions.METHOD_MODES, self.method_mode)
+        self.notify(f"method: {self.method_mode}")
+        self.refresh_from_source(force=True)
+
+    def action_toggle_todo(self):
+        self.status_mode = "all" if self.status_mode == "TODO" else "TODO"
+        self.notify(f"status filter: {self.status_mode}")
+        self.refresh_from_source(force=True)
+
+    def action_cycle_status(self):
+        table = self.query_one("#table", BolaTable)
+        group = table.selected_group()
+        if group is None:
+            return
+        new_status = actions.next_status(getattr(group, "status", "TODO"))
+        _source(self).set_status(group, new_status)
+        self.notify(f"status: {new_status}")
+        self.refresh_from_source(force=True)
+
+    def action_edit_notes(self):
+        table = self.query_one("#table", BolaTable)
+        group = table.selected_group()
+        if group is None:
+            return
+        title = f"Notes \u2014 {group.method} {group.template}"
+
+        def apply(value):
+            if value is None:
+                return
+            _source(self).set_notes(group, str(value).strip())
+            self.notify("notes saved")
+            self.refresh_from_source(force=True)
+
+        self.app.push_screen(NotesModal(group.notes or "", title), apply)
+
+    def action_copy_url(self):
+        group = self.query_one("#table", BolaTable).selected_group()
+        if group and group.example_url:
+            self.app.copy_to_clipboard(group.example_url)
+            self.notify("example_url copied")
+
+    def action_copy_body(self):
+        group = self.query_one("#table", BolaTable).selected_group()
+        if group and group.example_body:
+            self.app.copy_to_clipboard(group.example_body)
+            self.notify("example_body copied")
+
+
+class CoverageScreen(_BaseScreen):
+    SCREEN_LABEL = "Coverage"
+    LEGEND = [
+        ("1-4/?", "screens"), ("\u2191\u2193", "seed"),
+        ("enter", "expand"), ("c", "copy"), ("q", "quit"),
+    ]
+    BINDINGS = [
+        Binding("c", "copy_seed", "Copy seed endpoints", show=False),
+    ]
+
+    def __init__(self):
+        super().__init__()
+        self._sig = None
+
+    def compose_body(self):
+        yield SeedPanel(id="coverage")
+
+    def panel_title(self):
+        return title_text("Coverage", "all", 0)
+
+    def on_mount(self):
+        self.refresh_from_source(force=True)
+        self.query_one("#coverage", SeedPanel).focus()
+
+    def refresh_from_source(self, force=False):
+        self.refresh_status()
+        source = _source(self)
+        source.sync_groups()
+        sig = source.snapshot()
+        if not force and sig == self._sig:
+            return
+        self._sig = sig
+        coverage = source.coverage()
+        self.query_one("#coverage", SeedPanel).populate(coverage)
+        endpoints = sum(len(items) for items in coverage.values())
+        self._set_title(title_text("Coverage", "all", len(coverage)))
+        seed_word = "seed" if len(coverage) == 1 else "seeds"
+        endpoint_word = "endpoint" if endpoints == 1 else "endpoints"
+        self._set_footer(
+            f"Viewing {len(coverage)} {seed_word} \u00b7 "
+            f"{endpoints} {endpoint_word}"
+        )
+
+    def action_copy_seed(self):
+        seed = self.query_one("#coverage", SeedPanel).selected_seed()
+        if seed is None:
+            return
+        items = _source(self).coverage().get(seed, [])
+        self.app.copy_to_clipboard(actions.format_coverage(seed, items))
+        self.notify(f"copied {len(items)} endpoint(s) for seed {seed}")
+
+
+class SitemapScreen(_BaseScreen):
+    SCREEN_LABEL = "Sitemap"
+    LEGEND = [
+        ("1-4/?", "screens"), ("\u2191\u2193", "move"),
+        ("enter", "toggle"), ("g", "goto endpoints"), ("q", "quit"),
+    ]
+    BINDINGS = [
+        Binding("g", "goto_prefix", "Goto endpoints prefix", show=False),
+    ]
+
+    def __init__(self):
+        super().__init__()
+        self._sig = None
+        self._roots = []
+
+    def compose_body(self):
+        yield SitemapPanel(id="sitemap")
+
+    def panel_title(self):
+        return title_text("Sitemap", "all", 0)
+
+    def on_mount(self):
+        self.refresh_from_source(force=True)
+        self.query_one("#sitemap", SitemapPanel).focus()
+
+    def refresh_from_source(self, force=False):
+        self.refresh_status()
+        source = _source(self)
+        source.sync_groups()
+        sig = source.snapshot()
+        if not force and sig == self._sig:
+            return
+        self._sig = sig
+        groups = source.groups()
+        roots = build_tree(groups)
+        self._roots = roots
+        self.query_one("#sitemap", SitemapPanel).populate(roots)
+        counts = total_counts(roots)
+        nodes = total_nodes(roots)
+        endpoints = counts.get("endpoints", 0)
+        info = f"nodes={nodes} endpoints={endpoints}"
+        self._set_title(title_text("Sitemap", info, nodes))
+        self._set_footer(
+            f"nodes={nodes} endpoints={endpoints} \u00b7 "
+            f"todo={counts.get('todo', 0)} tested={counts.get('tested', 0)} "
+            f"vuln={counts.get('vuln', 0)} safe={counts.get('safe', 0)} "
+            f"skip={counts.get('skip', 0)}"
+        )
+
+    def action_goto_prefix(self):
+        panel = self.query_one("#sitemap", SitemapPanel)
+        node = panel.selected_sitemap_node()
+        if node is None:
+            self.notify("pilih node terlebih dahulu", severity="warning")
+            return
+        prefix = getattr(node, "path_prefix", "") or ""
+        self.app.action_goto_endpoints_prefix(prefix)
+
+
+class EventsScreen(_BaseScreen):
+    SCREEN_LABEL = "Events"
+    LEGEND = [
+        ("1-4/?", "screens"), ("f", "follow"), ("/", "filter"),
+        ("c", "copy"), ("q", "quit"),
+    ]
+    BINDINGS = [
+        Binding("f", "toggle_follow", "Follow", show=False),
+        Binding("slash", "open_filter", "Filter", show=False),
+        Binding("c", "copy_event", "Copy event", show=False),
+        Binding("escape", "close_filter", "Close filter", show=False),
+    ]
+
+    def __init__(self):
+        super().__init__()
+        self.follow = True
+        self.filter_text = ""
+        self._filtered = []
+
+    def compose_body(self):
+        yield EventLog(id="events")
+        yield Input(placeholder="filter events...", id="filter")
+
+    def panel_title(self):
+        return title_text("Events", "all \u00b7 follow", 0)
+
+    def on_mount(self):
+        self.refresh_from_source(force=True)
+        self.query_one("#events", EventLog).focus()
+
+    def _update_chrome(self, events):
+        flt = _fit(self.filter_text, 24) if self.filter_text else "all"
+        state = "follow" if self.follow else "paused"
+        info = _fit(f"{flt} \u00b7 {state}", 32)
+        self._set_title(title_text("Events", info, len(events)))
+        event_word = "event" if len(events) == 1 else "events"
+        self._set_footer(
+            f"Viewing {len(events)} {event_word} \u00b7 "
+            f"{'follow on' if self.follow else 'paused'}"
+        )
+
+    def _matching(self, events):
+        if not self.filter_text:
+            return list(events)
+        needle = self.filter_text.lower()
+        out = []
+        for event in events:
+            haystack = " ".join(str(event.get(k, "")) for k in
+                                ("timestamp", "method", "template", "seed",
+                                 "http_status", "reason"))
+            if needle in haystack.lower():
+                out.append(event)
+        return out
+
+    def refresh_from_source(self, force=False):
+        self.refresh_status()
+        events = self._matching(_source(self).events())
+        log = self.query_one("#events", EventLog)
+        if force or len(events) < len(self._filtered):
+            log.rebuild(events)
+        else:
+            log.append_new(events, follow=self.follow)
+        self._filtered = events
+        self._update_chrome(events)
+
+    def action_toggle_follow(self):
+        self.follow = not self.follow
+        self.notify(f"follow: {'on' if self.follow else 'paused'}")
+        self._update_chrome(self._filtered)
+        if self.follow:
+            self.query_one("#events", EventLog).scroll_end(animate=False)
+
+    def action_open_filter(self):
+        box = self.query_one("#filter", Input)
+        box.add_class("visible")
+        box.focus()
+
+    def action_close_filter(self):
+        box = self.query_one("#filter", Input)
+        box.remove_class("visible")
+        self.query_one("#events", EventLog).focus()
+
+    def on_input_submitted(self, event: Input.Submitted):
+        self.filter_text = event.value.strip()
+        self.action_close_filter()
+        self.refresh_from_source(force=True)
+
+    def action_copy_event(self):
+        log = self.query_one("#events", EventLog)
+        if not self._filtered:
+            return
+        row = log.cursor_row
+        if 0 <= row < len(self._filtered):
+            self.app.copy_to_clipboard(actions.format_event(self._filtered[row]))
+            self.notify("event copied")
+
+
+HELP_TEXT = """\
+[bold #7aa2f7]idwatch TUI \u2014 keybindings[/]
+
+[bold]Global[/]
+  1  Endpoints screen        2  Coverage screen
+  3  Events screen           4  Sitemap screen
+  ?  This help              q  Quit (writes report)
+  ctrl+c  Force quit        r  Refresh data
+  i  Tambah seed (modal)    o  Kelola scope (overlay)
+
+[bold]Seed & Scope Management[/]
+  i  Input seed baru: nilai atau label=nilai (contoh: 12345, user=999).
+     Seed ditambah ke memori dan di-append ke ids-file (default ids.txt).
+     Berlaku mulai traffic berikutnya; tidak scan ulang traffic lama.
+  o  Overlay scope aktif (sumber cli/file).
+     a: tambah scope (domain atau URL prefix), d: hapus scope terpilih.
+     Perubahan ditulis ke BASE.scope.txt; berlaku mulai traffic berikutnya.
+     Hapus scope TIDAK menghapus baris worklist/events lama.
+  Mode viewer: edit tetap persisten, berlaku untuk sesi live berikutnya.
+
+[bold]Endpoints[/]
+  \u2191/\u2193  Move cursor          enter  Toggle detail panel
+  /  Filter                s  Cycle sort (method-grouped/priority/hits/method/path)
+  t  Tag filter (all/MT/BULK)   m  Method filter
+  x  Cycle status (TODO \u2192 TESTED \u2192 VULN \u2192 SAFE \u2192 SKIP)
+  n  Edit notes            u  Toggle "only TODO" filter
+  c  Copy example_url      C  Copy example_body
+
+[bold]Workflow[/]
+  1. Test the candidate manually in Burp Repeater (tool stays passive).
+  2. Mark the result with x and add context with n.
+  3. Press u to see only remaining TODO candidates.
+  4. Keep using the same --out base per target so status carries over
+     across sessions (persisted in BASE.status.csv).
+
+[bold]Status meaning[/]
+  TODO = belum diuji   TESTED = sudah diuji   VULN = rentan
+  SAFE = aman          SKIP = dilewati
+
+[bold]Coverage[/]
+  \u2191/\u2193  Move seed            enter  Expand/collapse
+  c  Copy all endpoints for seed
+
+[bold]Events[/]
+  f  Toggle follow         \u2191/\u2193  Scroll (when paused)
+  /  Filter                c  Copy selected event
+
+[bold]Sitemap[/]
+  Pohon kandidat dari worklist (hanya yang cocok seed): host \u2192 segmen
+  path \u2192 template utuh \u2192 method.
+  \u2191/\u2193  Pindah baris         enter  Buka/tutup cabang
+  g  Buka Endpoints terfilter prefix path node terpilih (tampil di
+     header Endpoints; esc membersihkan filter prefix).
+  Hitungan per cabang = rollup subtree: endpoints (jumlah baris worklist),
+  todo/tested/vuln/safe/skip. Node dengan vuln>0 diberi aksen merah.
+
+[bold]Display[/]
+  Tabel memakai satu baris per item. Ukuran font terminal diatur di
+  emulator terminal Anda (mis. Konsole: Ctrl+Shift++ atau pengaturan
+  profil terminal).
+
+[dim]Passive: this TUI never sends requests to any target.[/]
+"""
+
+
+class HelpScreen(_BaseScreen):
+    SCREEN_LABEL = "Help"
+    LEGEND = [
+        ("1-4/?", "screens"), ("esc/q", "back"),
+    ]
+    BINDINGS = [
+        Binding("escape", "back", "Back", show=False),
+        Binding("q", "back", "Back", show=False),
+    ]
+
+    def compose_body(self):
+        yield Static(Text.from_markup(HELP_TEXT), id="help")
+
+    def panel_title(self):
+        return Text("Help", style=f"bold {ACCENT}")
+
+    def footer_message(self):
+        return "Passive \u2014 no requests sent"
+
+    def action_back(self):
+        self.app.switch_screen("endpoints")
