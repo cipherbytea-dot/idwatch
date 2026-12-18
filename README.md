@@ -103,14 +103,16 @@ curl -s -X POST http://127.0.0.1:9000/ingest \
     "method":"DELETE",
     "url":"https://target.com/api/users/1042",
     "status":200,
-    "resp_len":123,
+    "resp_len":1200,
     "timestamp":"2026-12-17T10:00:00Z",
     "content_type":"application/json",
     "body":"{\"user_id\": 1042}",
+    "raw_request":"DELETE /api/users/1042 HTTP/2\r\nHost: target.com\r\nContent-Type: application/json\r\n\r\n{\"user_id\": 1042}",
     "source":"proxy"
   }'
 ```
 
+Event dengan `resp_len < 700` di-drop sebelum matching dan tidak ditulis ke file.
 Harus muncul `BOLA-candidate;mismatch-test` di screen Events dan satu group di Endpoints.
 
 ### 6. Viewer mode (setelah sesi selesai)
@@ -163,7 +165,7 @@ Perilaku script:
 - `start` ulang dengan nama dan scope sama memperbarui konfigurasi sesi; events, worklist,
   status, dan sitemap target tersebut tetap kumulatif.
 - Seed dibaca dari `--ids-file` (default `ids.txt`) atau hasil tambah `i` di TUI; scope
-  ditambah/dihapus lewat `o` mengubah `BASE.scope.txt` target itu dan ikut persisten.
+  ditambah/diedit/dihapus lewat `o` mengubah `BASE.scope.txt` target itu dan ikut persisten.
 - `--ids-file` boleh global atau per target (`--ids-file out/beta/ids.txt`); script tidak
   menimpa file seed.
 - `--no-tui` menjalankan mode CLI biasa untuk sesi itu tanpa mengubah konfigurasi tersimpan.
@@ -238,16 +240,17 @@ python3 idwatch.py --scope https://target.com/api --id 1042 --tui
 python3 idwatch.py tui --out out/report --ids-file ids.txt
 ```
 
-**Screens:** `1` Endpoints (tabel grouped per method + detail panel JSON), `2` Coverage
+**Screens:** `1` Endpoints (tabel grouped per status + detail panel JSON), `2` Coverage
 (seed → endpoint unik), `3` Events (live feed), `4` Sitemap (pohon kandidat dari worklist),
 `?` Help.
 
 Header menampilkan `mode`, `seeds`, `events`, `groups`, `scope`, dan baris progress
-`todo=N tested=N vuln=N safe=N skip=N`. Footer global selalu menampilkan
+`todo=N vuln=N safe=N tested=N skip=N`. Footer global selalu menampilkan
 `i:seed o:scope 4:Sitemap`.
 
-Tabel Endpoints: `#`, `Method`, `Path`, `Loc`, `Seeds`, `Status` — dikelompokkan per method
-(`DELETE → PUT → PATCH → POST → GET → HEAD → lainnya`) dengan header `── METHOD (N) ──`.
+Tabel Endpoints: `#`, `Method`, `Path`, `Loc`, `Seeds`, `Status` — dikelompokkan per status
+(`TODO → VULN → SAFE → TESTED → SKIP`) dengan header `── STATUS (N) ──`. Di dalam tiap
+section, urutan method tetap (`DELETE → PUT → PATCH → POST → GET → HEAD → lainnya`).
 
 | Key | Aksi |
 |-----|------|
@@ -255,17 +258,19 @@ Tabel Endpoints: `#`, `Method`, `Path`, `Loc`, `Seeds`, `Status` — dikelompokk
 | `q` / `ctrl+c` | Quit — report final (merge status) ditulis saat exit |
 | `r` | Refresh data |
 | `i` | Modal tambah seed: nilai polos atau `label=nilai`; dedup; append ke ids-file; berlaku mulai traffic berikutnya |
-| `o` | Overlay scope aktif (`cli`/`file`): `a` tambah, `d` hapus, `↑/↓` pilih, `esc` tutup; file disimpan ke `BASE.scope.txt` |
-| `↑` `↓` `enter` | Navigasi; `enter` di Endpoints toggle detail, di Coverage/Sitemap expand/collapse |
+| `o` | Overlay scope aktif (`cli`/`file`): `a` tambah, `e` edit scope terpilih, `d` hapus, `↑/↓` pilih, `esc` tutup; file disimpan ke `BASE.scope.txt` |
+| `↑` `↓` | Navigasi baris / pilih scope |
+| `enter` | Di Endpoints: regroup dan loncat ke section status baris terpilih; di Coverage/Sitemap: expand/collapse |
+| `d` | Di Endpoints: toggle detail panel |
 | `/` | Filter teks (Endpoints / Events) |
 | `esc` | Tutup filter input, atau bersihkan filter prefix di Endpoints |
-| `s` | Cycle sort: method-grouped → priority → hits → method → path |
 | `t` / `m` | Cycle filter hint (`all/MT/BULK`) / method |
-| `x` | Cycle status baris: `TODO → TESTED → VULN → SAFE → SKIP → TODO` (tulis sidecar segera) |
+| `x` | Cycle status baris: `TODO → VULN → SAFE → TESTED → SKIP → TODO` (tulis sidecar segera) |
 | `n` | Edit notes baris terpilih (modal input) |
 | `u` | Toggle filter "hanya TODO" |
 | `c` / `C` | Copy `example_url` / `example_body` (Events: copy event; Coverage: copy semua endpoint seed) |
 | `f` | Toggle auto-follow di screen Events |
+| `ctrl+d` | Di Events: hapus history tampilan TUI (dengan konfirmasi; CSV/sidecar tidak dihapus) |
 | `g` | Di Sitemap: buka Endpoints terfilter prefix path node terpilih (tampil di header; `esc` clear) |
 
 Detail panel menampilkan `keys:` (nama param query untuk query, `body_keys` untuk body,
@@ -278,16 +283,21 @@ node dengan `vuln>0` berwarna merah. Urutan anak alfabetis; root host dan level 
 saat pertama; refresh live mempertahankan state expand/cursor. Tekan `g` untuk lompat ke
 Endpoints dengan filter prefix path node tersebut.
 
-**Workflow status:** uji manual di Burp Repeater → tandai via `x` → tambah catatan via `n` →
-`u` untuk melihat sisa `TODO`. Status disimpan di `BASE.status.csv` dan menempel pada signature
-endpoint lintas sesi. Gunakan `--out` yang sama per target agar status terbawa.
+**Workflow status:** uji manual di Burp Repeater → tandai via `x` → tekan `enter` untuk regroup
+dan loncat ke section status tersebut → tambah catatan via `n` → `u` untuk melihat sisa `TODO`.
+Status disimpan di `BASE.status.csv` dan menempel pada signature endpoint lintas sesi. Gunakan
+`--out` yang sama per target agar status terbawa.
+
+**Clear history TUI:** di screen Events, `ctrl+d` membuka konfirmasi untuk menghapus history
+event yang tampil di TUI. File `BASE.events.csv` dan `BASE.status.csv` tidak dihapus; saat
+request baru masuk, worklist/status tetap dimuat dari sidecar/CSV.
 
 **Seed & scope saat runtime:**
 - `i` menambah seed ke memori dan append ke ids-file (`--ids-file`, default `ids.txt`).
   Seed baru berlaku mulai traffic berikutnya; traffic lama tidak di-scan ulang.
-- `o` menambah/menghapus scope aktif. Scope yang ditambah ditulis ke `BASE.scope.txt`; scope
-  dari `--scope` hanya dihapus dari memori sesi. Menghapus scope tidak menghapus baris
-  worklist/events lama.
+- `o` menambah/mengedit/menghapus scope aktif. Scope yang ditambah atau diedit ditulis ke
+  `BASE.scope.txt`; scope dari `--scope` yang diedit menjadi entri file. Menghapus scope tidak
+  menghapus baris worklist/events lama.
 - Saat startup live, scope aktif = union(`--scope` + isi `BASE.scope.txt`). Jika keduanya
   kosong, tool menolak jalan.
 - Penulisan runtime hanya untuk data user: `BASE.status.csv` (status/notes), ids-file (`i`),
@@ -333,6 +343,7 @@ template. Tanpa label → placeholder `{id}`.
 | `BASE.sitemap.csv` | Pohon kandidat dari worklist: kolom `node, depth, methods, endpoints, todo, tested, vuln, safe, skip`; `methods` hanya terisi di baris daun template |
 | `BASE.status.csv` | Sidecar status tracking user: `group_key, status, notes, updated_at`; ditulis segera saat berubah dan di-merge ke report |
 | `BASE.scope.txt` | Daftar scope persisten (satu per baris) dari edit TUI; `--scope` CLI tidak ditulis ke file ini |
+| `BASE.bodies/<scope>.txt` | Arsip full raw HTTP request (request line + headers + body) untuk event yang lolos semua filter (scope, seed, `resp_len >= 700`, source/path); satu entry dipisah `---`; nama file dari segmen terakhir path scope (mis. `https://vercel.com/api/v1` → `v1.txt`, `vercel.com` → `vercel_com.txt`) |
 
 Worklist dedup: varian trailing/duplicate slash, urutan param query, case method, dan seed
 berbeda pada endpoint sama digabung menjadi satu baris (`sample_ids` berisi semua seed).

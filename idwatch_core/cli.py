@@ -10,7 +10,9 @@ from urllib.parse import urlsplit
 from .grouping import GroupingState
 from .ingest import create_ingest_server
 from .matcher import match_event, path_allowed
-from .report import EventWriter, read_events, truncate, write_grouped
+from .report import (
+    EventWriter, RequestWriter, read_events, truncate, write_grouped,
+)
 from .scope import ScopeStore
 from .seeds import SeedStore
 from .status import StatusStore
@@ -253,6 +255,7 @@ def _run_server(argv):
         state = GroupingState()
     lock = threading.Lock()
     writer = EventWriter(args.out)
+    request_writer = RequestWriter(args.out)
     status_store = StatusStore(args.out + ".status.csv")
     stats = {"received": 0, "matched": 0}
 
@@ -313,7 +316,12 @@ def _run_server(argv):
                 record(False, reason="filtered")
                 return
 
+            # Small responses carry no useful object data; drop before matching.
             resp_len = _as_int_or_blank(event.get("resp_len"))
+            if resp_len is None or resp_len < 700:
+                record(False, reason="small-response")
+                return
+
             content_type = event.get("content_type")
             if not isinstance(content_type, str):
                 content_type = ""
@@ -368,6 +376,14 @@ def _run_server(argv):
                 "example_body": truncate(example_body),
                 "tags": tags_text,
             })
+            # Full raw HTTP request goes to a per-scope file only for events
+            # that passed every ingest filter (scope, path, size, seed, source).
+            scope_raw = scope_store.match_scope(url)
+            if scope_raw is not None:
+                try:
+                    request_writer.write(scope_raw, event)
+                except OSError:
+                    pass
             print(
                 f"[{timestamp}] {method} {result.template} "
                 f"seed={seeds_text} loc={result.id_location} "

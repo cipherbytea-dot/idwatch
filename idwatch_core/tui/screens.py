@@ -48,21 +48,22 @@ class NotesModal(ModalScreen):
 
 
 class InputModal(ModalScreen):
-    """Generic single-line modal input (seed add, scope add)."""
+    """Generic single-line modal input (seed add, scope add/edit)."""
 
     BINDINGS = [
         Binding("escape", "cancel", "Cancel", show=False),
     ]
 
-    def __init__(self, title, placeholder=""):
+    def __init__(self, title, placeholder="", value=""):
         super().__init__()
         self._title = title
         self._placeholder = placeholder
+        self._value = value or ""
 
     def compose(self) -> ComposeResult:
         with Vertical(id="notes-dialog"):
             yield Static(self._title, id="notes-title")
-            yield Input(placeholder=self._placeholder, id="notes-input")
+            yield Input(value=self._value, placeholder=self._placeholder, id="notes-input")
             yield Static("enter: simpan   esc: batal", id="notes-hint")
 
     def on_mount(self):
@@ -75,19 +76,48 @@ class InputModal(ModalScreen):
         self.dismiss(None)
 
 
+class ConfirmModal(ModalScreen):
+    """Yes/no confirmation modal; dismisses True on confirm, None otherwise."""
+
+    BINDINGS = [
+        Binding("y", "confirm", "Ya", show=False),
+        Binding("enter", "confirm", "Ya", show=False),
+        Binding("n", "cancel", "Tidak", show=False),
+        Binding("escape", "cancel", "Batal", show=False),
+    ]
+
+    def __init__(self, title, message):
+        super().__init__()
+        self._title = title
+        self._message = message
+
+    def compose(self) -> ComposeResult:
+        with Vertical(id="notes-dialog"):
+            yield Static(self._title, id="notes-title")
+            yield Static(self._message, id="notes-hint")
+            yield Static("y/enter: ya   n/esc: batal")
+
+    def action_confirm(self):
+        self.dismiss(True)
+
+    def action_cancel(self):
+        self.dismiss(None)
+
+
 class ScopeOverlay(ModalScreen):
     """Overlay listing active scopes (cli/file), add/remove with persistence."""
 
     BINDINGS = [
         Binding("escape", "close", "Tutup", show=False),
         Binding("a", "add_scope", "Tambah", show=False),
+        Binding("e", "edit_scope", "Edit", show=False),
         Binding("d", "delete_scope", "Hapus", show=False),
     ]
 
     def compose(self) -> ComposeResult:
         with Vertical(id="scope-dialog"):
             yield Static(
-                "Scope Aktif  (a: tambah  d: hapus  esc: tutup)",
+                "Scope Aktif  (a: tambah  e: edit  d: hapus  esc: tutup)",
                 id="scope-title",
             )
             yield DataTable(id="scope-table")
@@ -161,6 +191,39 @@ class ScopeOverlay(ModalScreen):
             InputModal(
                 "Tambah Scope (domain atau URL prefix):",
                 "vercel.com atau https://vercel.com/api",
+            ),
+            apply,
+        )
+
+    def action_edit_scope(self):
+        index = self._selected_index()
+        if index is None:
+            self.app.notify("tidak ada scope terpilih", severity="warning")
+            return
+        items = self._items()
+        current = items[index][0] if index < len(items) else ""
+
+        def apply(value):
+            if value is None:
+                return
+            raw = str(value).strip()
+            if not raw:
+                self.app.notify("scope tidak boleh kosong", severity="warning")
+                return
+            ok, msg = self.app.source.scope_edit(index, raw)
+            if ok:
+                self.app.notify(
+                    "scope diubah mulai traffic berikutnya" + self._toast_suffix()
+                )
+            else:
+                self.app.notify(msg, severity="error")
+            self._populate()
+
+        self.app.push_screen(
+            InputModal(
+                "Edit Scope (domain atau URL prefix):",
+                "vercel.com atau https://vercel.com/api",
+                value=current,
             ),
             apply,
         )
@@ -244,18 +307,18 @@ class _BaseScreen(Screen):
 class EndpointsScreen(_BaseScreen):
     SCREEN_LABEL = "Endpoints"
     LEGEND = [
-        ("1-4/?", "screens"), ("/", "filter"), ("s", "sort"),
-        ("x", "status"), ("n", "notes"), ("u", "TODO"),
-        ("m", "method"), ("t", "tag"), ("c", "url"),
-        ("C", "body"), ("enter", "detail"), ("q", "quit"),
+        ("1-4/?", "screens"), ("/", "filter"), ("x", "status"),
+        ("enter", "regroup"), ("d", "detail"), ("n", "notes"),
+        ("u", "TODO"), ("m", "method"), ("t", "tag"), ("c", "url"),
+        ("C", "body"), ("q", "quit"),
     ]
     BINDINGS = [
         Binding("slash", "open_filter", "Filter", show=False),
-        Binding("s", "cycle_sort", "Sort", show=False),
         Binding("t", "cycle_tag", "Tag filter", show=False),
         Binding("m", "cycle_method", "Method filter", show=False),
         Binding("u", "toggle_todo", "Only TODO", show=False),
         Binding("x", "cycle_status", "Cycle status", show=False),
+        Binding("d", "toggle_detail", "Toggle detail", show=False),
         Binding("n", "edit_notes", "Edit notes", show=False),
         Binding("c", "copy_url", "Copy URL", show=False),
         Binding("C", "copy_body", "Copy body", show=False),
@@ -265,7 +328,6 @@ class EndpointsScreen(_BaseScreen):
 
     def __init__(self):
         super().__init__()
-        self.sort_mode = "method-grouped"
         self.tag_mode = "all"
         self.method_mode = "all"
         self.status_mode = "all"
@@ -308,7 +370,7 @@ class EndpointsScreen(_BaseScreen):
         self.refresh_status()
         source = _source(self)
         source.sync_groups()
-        sig = (source.snapshot(), self.sort_mode, self.tag_mode,
+        sig = (source.snapshot(), self.tag_mode,
                self.method_mode, self.status_mode, self.filter_text,
                self.prefix_filter)
         if not force and sig == self._sig:
@@ -324,18 +386,14 @@ class EndpointsScreen(_BaseScreen):
                 g for g in groups
                 if actions.template_matches_prefix(g.template, self.prefix_filter)
             ]
-        groups = actions.sort_groups(groups, self.sort_mode)
-        show_headers = self.sort_mode == "method-grouped"
-        self.query_one("#table", BolaTable).populate(groups, show_method_headers=show_headers)
+        groups = actions.order_groups(groups)
+        self.query_one("#table", BolaTable).populate(groups, show_status_headers=True)
         self._show_selected()
         self._set_title(title_text("Endpoints", self._filter_label(), len(groups)))
         if len(groups) == len(all_groups):
-            message = f"Viewing {len(groups)} groups \u00b7 sort {self.sort_mode}"
+            message = f"Viewing {len(groups)} groups"
         else:
-            message = (
-                f"Viewing {len(groups)}/{len(all_groups)} groups "
-                f"\u00b7 sort {self.sort_mode}"
-            )
+            message = f"Viewing {len(groups)}/{len(all_groups)} groups"
         self._set_footer(message)
 
     def _show_selected(self):
@@ -346,9 +404,19 @@ class EndpointsScreen(_BaseScreen):
         self._show_selected()
 
     def on_data_table_row_selected(self, event: DataTable.RowSelected):
-        # Enter on the table toggles the detail panel. The filter Input keeps
-        # its own enter handling (Input.Submitted), so no priority binding.
-        self.action_toggle_detail()
+        # Enter regroups the table by status and jumps to the selected row's
+        # status section (detail toggle moved to `d`).
+        self.action_regroup()
+
+    def action_regroup(self):
+        table = self.query_one("#table", BolaTable)
+        group = table.selected_group()
+        status = getattr(group, "status", "TODO") if group is not None else None
+        self.refresh_from_source(force=True)
+        if status is not None:
+            table = self.query_one("#table", BolaTable)
+            table.move_to_status(status)
+            self._show_selected()
 
     def action_toggle_detail(self):
         detail = self.query_one("#detail", DetailPanel)
@@ -378,11 +446,6 @@ class EndpointsScreen(_BaseScreen):
     def on_input_submitted(self, event: Input.Submitted):
         self.filter_text = event.value.strip()
         self.action_close_filter()
-        self.refresh_from_source(force=True)
-
-    def action_cycle_sort(self):
-        self.sort_mode = actions.next_value(actions.SORT_MODES, self.sort_mode)
-        self.notify(f"sort: {self.sort_mode}")
         self.refresh_from_source(force=True)
 
     def action_cycle_tag(self):
@@ -554,11 +617,12 @@ class EventsScreen(_BaseScreen):
     SCREEN_LABEL = "Events"
     LEGEND = [
         ("1-4/?", "screens"), ("f", "follow"), ("/", "filter"),
-        ("c", "copy"), ("q", "quit"),
+        ("ctrl+d", "clear"), ("c", "copy"), ("q", "quit"),
     ]
     BINDINGS = [
         Binding("f", "toggle_follow", "Follow", show=False),
         Binding("slash", "open_filter", "Filter", show=False),
+        Binding("ctrl+d", "clear_history", "Clear history", show=False),
         Binding("c", "copy_event", "Copy event", show=False),
         Binding("escape", "close_filter", "Close filter", show=False),
     ]
@@ -637,6 +701,23 @@ class EventsScreen(_BaseScreen):
         self.action_close_filter()
         self.refresh_from_source(force=True)
 
+    def action_clear_history(self):
+        def apply(confirmed):
+            if not confirmed:
+                return
+            _source(self).clear_display_events()
+            self.refresh_from_source(force=True)
+            self.notify("history TUI dibersihkan (CSV tidak dihapus)")
+
+        self.app.push_screen(
+            ConfirmModal(
+                "Hapus history TUI?",
+                "Yakin ingin menghapus history event di TUI? "
+                "File CSV tetap aman; status tetap dimuat dari sidecar.",
+            ),
+            apply,
+        )
+
     def action_copy_event(self):
         log = self.query_one("#events", EventLog)
         if not self._filtered:
@@ -662,18 +743,25 @@ HELP_TEXT = """\
      Seed ditambah ke memori dan di-append ke ids-file (default ids.txt).
      Berlaku mulai traffic berikutnya; tidak scan ulang traffic lama.
   o  Overlay scope aktif (sumber cli/file).
-     a: tambah scope (domain atau URL prefix), d: hapus scope terpilih.
+     a: tambah scope (domain atau URL prefix), e: edit scope terpilih,
+     d: hapus scope terpilih.
      Perubahan ditulis ke BASE.scope.txt; berlaku mulai traffic berikutnya.
      Hapus scope TIDAK menghapus baris worklist/events lama.
   Mode viewer: edit tetap persisten, berlaku untuk sesi live berikutnya.
 
 [bold]Endpoints[/]
-  \u2191/\u2193  Move cursor          enter  Toggle detail panel
-  /  Filter                s  Cycle sort (method-grouped/priority/hits/method/path)
+  \u2191/\u2193  Move cursor
+  enter  Regroup dan loncat ke section status baris terpilih
+  d  Toggle detail panel
+  /  Filter
   t  Tag filter (all/MT/BULK)   m  Method filter
-  x  Cycle status (TODO \u2192 TESTED \u2192 VULN \u2192 SAFE \u2192 SKIP)
+  x  Cycle status (TODO \u2192 VULN \u2192 SAFE \u2192 TESTED \u2192 SKIP)
   n  Edit notes            u  Toggle "only TODO" filter
   c  Copy example_url      C  Copy example_body
+
+  Tabel dikelompokkan per status (atas \u2192 bawah):
+  TODO, VULN, SAFE, TESTED, SKIP. Setelah x, tekan enter untuk
+  regroup dan loncat ke section status baris tersebut.
 
 [bold]Workflow[/]
   1. Test the candidate manually in Burp Repeater (tool stays passive).
@@ -693,6 +781,7 @@ HELP_TEXT = """\
 [bold]Events[/]
   f  Toggle follow         \u2191/\u2193  Scroll (when paused)
   /  Filter                c  Copy selected event
+  ctrl+d  Clear history TUI (konfirmasi; CSV tidak dihapus)
 
 [bold]Sitemap[/]
   Pohon kandidat dari worklist (hanya yang cocok seed): host \u2192 segmen

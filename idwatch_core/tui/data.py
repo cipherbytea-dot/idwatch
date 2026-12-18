@@ -38,6 +38,12 @@ class TUIDataSource:
         if event.get("matched"):
             self.matched_count += 1
 
+    def clear_display_events(self):
+        """Clear only the TUI event history; CSV/sidecar files stay intact."""
+        self._events.clear()
+        self.event_count = 0
+        self.matched_count = 0
+
     def sync_groups(self):
         """Apply persisted status/notes to groups (including newly arrived ones)."""
         if self.status_store is not None:
@@ -76,6 +82,11 @@ class TUIDataSource:
         if self.scope_store is None:
             return False, "scope store tidak tersedia"
         return self.scope_store.add(raw)
+
+    def scope_edit(self, index, raw):
+        if self.scope_store is None:
+            return False, "scope store tidak tersedia"
+        return self.scope_store.edit(index, raw)
 
     def scope_remove(self, index):
         if self.scope_store is None:

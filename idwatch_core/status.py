@@ -9,7 +9,9 @@ import os
 
 from .utils import now_iso
 
-STATUS_VALUES = ("TODO", "TESTED", "VULN", "SAFE", "SKIP")
+# Canonical display/cycle order: TODO (top) -> VULN -> SAFE -> TESTED -> SKIP (bottom).
+# Used for validation, the `x` cycle, table section headers, and counters.
+STATUS_VALUES = ("TODO", "VULN", "SAFE", "TESTED", "SKIP")
 STATUS_FIELDS = ["group_key", "status", "notes", "updated_at"]
 
 

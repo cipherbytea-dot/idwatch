@@ -8,13 +8,13 @@ from textual.binding import Binding
 from textual.containers import Horizontal, Vertical
 from textual.widgets import DataTable, Static, Tree
 
+from ..status import STATUS_VALUES
 from .themes import (
     ACCENT, DIMMED, ERROR, SEED_MATCH, STATUS_STYLE, TEXT,
     method_color, method_text, status_text,
 )
 
 MAX_JSON_DISPLAY = 4000
-METHOD_HEADER_STYLE = "bold #7aa2f7"
 
 
 def _clip(text, limit=MAX_JSON_DISPLAY):
@@ -95,7 +95,7 @@ class SessionHeader(Vertical):
         line1.append(scope, style=TEXT)
 
         line2 = Text()
-        for index, name in enumerate(("TODO", "TESTED", "VULN", "SAFE", "SKIP")):
+        for index, name in enumerate(STATUS_VALUES):
             if index:
                 line2.append("  ")
             line2.append(f"{name.lower()} ", style=DIMMED)
@@ -134,7 +134,7 @@ class FooterBar(Horizontal):
 
 
 class BolaTable(DataTable):
-    """Grouped BOLA candidates with method-group header rows and status."""
+    """Grouped BOLA candidates rendered in status sections (TODO..SKIP)."""
 
     def __init__(self, **kwargs):
         kwargs.setdefault("zebra_stripes", True)
@@ -158,11 +158,22 @@ class BolaTable(DataTable):
             self._last_width = width
             self._render(self._last_groups, self._last_show_headers)
 
-    def populate(self, groups, show_method_headers=True):
+    def populate(self, groups, show_status_headers=True):
         self._last_groups = list(groups)
-        self._last_show_headers = show_method_headers
+        self._last_show_headers = show_status_headers
         self._last_width = self.size.width or 0
-        self._render(self._last_groups, show_method_headers)
+        self._render(self._last_groups, show_status_headers)
+
+    def move_to_status(self, status):
+        """Move the cursor to the first group row of a status section."""
+        target = (status or "TODO").upper()
+        for index, (kind, value) in enumerate(self.rows_meta):
+            if kind != "group":
+                continue
+            if (getattr(value, "status", "TODO") or "TODO").upper() == target:
+                self.move_cursor(row=index, animate=False)
+                return True
+        return False
 
     def _current_key(self):
         group = self.selected_group()
@@ -170,7 +181,7 @@ class BolaTable(DataTable):
             return None
         return (group.method, group.template, group.body_keys, group.query_keys)
 
-    def _render(self, groups, show_method_headers):
+    def _render(self, groups, show_status_headers):
         selected_key = self._current_key()
         self.clear()
         self.rows_meta = []
@@ -190,24 +201,27 @@ class BolaTable(DataTable):
 
         counts = {}
         for g in self.groups:
-            counts[(g.method or "").upper()] = counts.get((g.method or "").upper(), 0) + 1
+            section = (getattr(g, "status", "TODO") or "TODO").upper()
+            counts[section] = counts.get(section, 0) + 1
 
-        current_method = None
+        current_status = None
         restore_row = None
         number = 0
         for g in self.groups:
-            method = (g.method or "").upper()
-            if show_method_headers and method != current_method:
-                current_method = method
+            section = (getattr(g, "status", "TODO") or "TODO").upper()
+            if show_status_headers and section != current_status:
+                current_status = section
                 self.add_row(
                     Text(""),
                     Text(""),
-                    Text(f"\u2500\u2500 {method} ({counts.get(method, 0)}) \u2500\u2500",
-                         style=METHOD_HEADER_STYLE),
+                    Text(
+                        f"\u2500\u2500 {section} ({counts.get(section, 0)}) \u2500\u2500",
+                        style=STATUS_STYLE.get(section, DIMMED),
+                    ),
                     Text(""), Text(""), Text(""),
                     height=1,
                 )
-                self.rows_meta.append(("header", method))
+                self.rows_meta.append(("header", section))
             number += 1
             seeds = g.matched_seed or ""
             row_index = len(self.rows_meta)

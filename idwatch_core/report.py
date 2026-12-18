@@ -1,7 +1,9 @@
 """CSV/XLSX writers: live append events.csv and grouped worklist report."""
 import csv
 import os
+import re
 import sys
+from urllib.parse import unquote, urlsplit
 
 from .grouping import make_group_key
 from .sitemap import SITEMAP_FIELDS, build_tree, flatten_rows
@@ -62,6 +64,119 @@ def read_events(path):
         return []
     with open(path, "r", newline="", encoding="utf-8") as fh:
         return list(csv.DictReader(fh))
+
+
+# ---------------------------------------------------------------------------
+# Per-scope raw HTTP request archive (only matched events that pass TUI filters)
+# ---------------------------------------------------------------------------
+
+def _slug(text):
+    value = re.sub(r"[^a-z0-9]+", "_", (text or "").lower()).strip("_")
+    return value or "scope"
+
+
+def _scope_identity(raw):
+    """Return (file_base, host_prefix) for a raw scope value.
+
+    URL prefix scope https://vercel.com/api/v1 -> base "v1".
+    Domain-only scope vercel.com -> base "vercel_com".
+    """
+    text = (raw or "").strip()
+    if "://" in text:
+        try:
+            parts = urlsplit(text)
+        except ValueError:
+            parts = None
+        if parts is not None:
+            host = (parts.hostname or "").lower()
+            path = unquote(parts.path or "/")
+            segments = [seg for seg in path.split("/") if seg]
+            host_slug = _slug(host)
+            if segments:
+                base = _slug(segments[-1])
+                return base, host_slug
+            return host_slug or "scope", host_slug
+    return _slug(text), _slug(text)
+
+
+def build_raw_request(event):
+    """Return the complete raw HTTP request for a matched event.
+
+    Prefers `raw_request` from IdMirror (request line + headers + body).
+    Falls back to reconstructing a minimal request for older extensions.
+    """
+    raw = event.get("raw_request")
+    if isinstance(raw, str) and raw.strip():
+        return raw
+
+    method = str(event.get("method") or "GET").strip() or "GET"
+    url = str(event.get("url") or "")
+    try:
+        parts = urlsplit(url)
+    except ValueError:
+        parts = None
+    target = "/"
+    host = ""
+    if parts is not None:
+        target = parts.path or "/"
+        if parts.query:
+            target += "?" + parts.query
+        host = parts.netloc
+    lines = [f"{method} {target} HTTP/1.1"]
+    if host:
+        lines.append(f"Host: {host}")
+    content_type = event.get("content_type")
+    if isinstance(content_type, str) and content_type:
+        lines.append(f"Content-Type: {content_type}")
+    body = event.get("body")
+    lines.append("")
+    if isinstance(body, str) and body:
+        lines.append(body)
+    return "\n".join(lines)
+
+
+class RequestWriter:
+    """Append full HTTP requests per scope under BASE.bodies/<scope>.txt.
+
+    Each entry is one complete raw HTTP request followed by a `---` delimiter
+    on its own line. Only matched events (scope + seed + resp_len >= 700 and
+    other ingest filters) are written.
+    """
+
+    def __init__(self, base):
+        self.dir = (base or "report") + ".bodies"
+        self._names = {}   # raw scope -> file basename
+        self._used = {}    # basename -> raw scope
+
+    def _name_for(self, scope_raw):
+        cached = self._names.get(scope_raw)
+        if cached:
+            return cached
+        base_name, host_slug = _scope_identity(scope_raw)
+        name = base_name
+        if name in self._used and self._used[name] != scope_raw:
+            candidate = f"{host_slug}_{base_name}" if host_slug else base_name
+            name = candidate
+            counter = 2
+            while name in self._used and self._used[name] != scope_raw:
+                name = f"{candidate}_{counter}"
+                counter += 1
+        self._names[scope_raw] = name
+        self._used[name] = scope_raw
+        return name
+
+    def write(self, scope_raw, event):
+        raw_request = build_raw_request(event)
+        if not raw_request:
+            return None
+        name = self._name_for(str(scope_raw or ""))
+        os.makedirs(self.dir, exist_ok=True)
+        path = os.path.join(self.dir, name + ".txt")
+        entry = raw_request.rstrip("\r\n") + "\n---\n"
+        with open(path, "a", encoding="utf-8", errors="replace", newline="\n") as fh:
+            fh.write(entry)
+            fh.flush()
+        return path
 
 
 def group_row(group):

@@ -86,6 +86,15 @@ class ScopeStore:
     def match(self, url):
         return url_in_scope(url, self.rules_snapshot())
 
+    def match_scope(self, url):
+        """Return the raw scope string that matched URL, or None."""
+        with self._lock:
+            entries = list(self._entries)
+        for entry in entries:
+            if url_in_scope(url, [entry["rule"]]):
+                return entry["raw"]
+        return None
+
     # --- edits -------------------------------------------------------------
 
     def add(self, raw_scope):
@@ -107,6 +116,35 @@ class ScopeStore:
                 self._persist()
             except OSError as exc:
                 self._entries.remove(entry)
+                return False, f"gagal menulis {self.path}: {exc}"
+            return True, "ok"
+
+    def edit(self, index, raw_scope):
+        """Edit active scope by display index. Returns (ok, message).
+
+        Edited entries become file-sourced and are persisted to BASE.scope.txt.
+        Invalid/duplicate values leave the existing entry untouched.
+        """
+        text = str(raw_scope or "").strip()
+        if not text:
+            return False, "scope tidak boleh kosong"
+        try:
+            rule = parse_scope(text)
+        except ValueError as exc:
+            return False, f"scope tidak valid: {exc}"
+        with self._lock:
+            if index is None or index < 0 or index >= len(self._entries):
+                return False, "tidak ada scope terpilih"
+            for i, entry in enumerate(self._entries):
+                if i != index and entry["rule"] == rule:
+                    return False, "scope sudah ada"
+            old = self._entries[index]
+            new = {"raw": text, "rule": rule, "source": "file"}
+            self._entries[index] = new
+            try:
+                self._persist()
+            except OSError as exc:
+                self._entries[index] = old
                 return False, f"gagal menulis {self.path}: {exc}"
             return True, "ok"
 

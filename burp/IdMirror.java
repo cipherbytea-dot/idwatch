@@ -8,6 +8,7 @@ import burp.api.montoya.http.handler.HttpRequestToBeSent;
 import burp.api.montoya.http.handler.HttpResponseReceived;
 import burp.api.montoya.http.handler.RequestToBeSentAction;
 import burp.api.montoya.http.handler.ResponseReceivedAction;
+import burp.api.montoya.http.message.HttpHeader;
 import burp.api.montoya.http.message.requests.HttpRequest;
 
 import java.net.URI;
@@ -36,6 +37,10 @@ import java.util.concurrent.TimeUnit;
 public class IdMirror implements BurpExtension {
     private static final String INGEST_URL = "http://127.0.0.1:9000/ingest";
     private static final int MAX_BODY = 64 * 1024;
+    // Safety cap for the full raw request mirror (headers + body). Typical
+    // API requests are far smaller; oversized uploads are left uncaptured
+    // instead of stalling Burp's mirror worker.
+    private static final int MAX_RAW_REQUEST = 2 * 1024 * 1024;
 
     private final HttpClient client = HttpClient.newBuilder()
             .connectTimeout(Duration.ofSeconds(1))
@@ -95,6 +100,7 @@ public class IdMirror implements BurpExtension {
         }
 
         String source = mapSource(response.toolSource());
+        String rawRequest = buildRawRequest(req);
 
         StringBuilder sb = new StringBuilder(256);
         sb.append('{');
@@ -105,6 +111,7 @@ public class IdMirror implements BurpExtension {
         sb.append("\"timestamp\":").append(jsonString(timestamp)).append(',');
         sb.append("\"content_type\":").append(jsonString(contentType)).append(',');
         sb.append("\"body\":").append(jsonString(body)).append(',');
+        sb.append("\"raw_request\":").append(jsonString(rawRequest)).append(',');
         sb.append("\"source\":").append(jsonString(source));
         sb.append('}');
 
@@ -122,6 +129,39 @@ public class IdMirror implements BurpExtension {
                 // Ingest down or slow: ignore.
             }
         });
+    }
+
+    /**
+     * Reconstruct the complete raw HTTP request (request line + headers +
+     * blank line + body) so idwatch can archive matched it verbatim.
+     * Returns null when the request exceeds MAX_RAW_REQUEST.
+     */
+    private static String buildRawRequest(HttpRequest req) {
+        if (req.body().length() > MAX_RAW_REQUEST) {
+            return null;
+        }
+        String version = req.httpVersion();
+        if (version == null || version.isEmpty()) {
+            version = "HTTP/1.1";
+        }
+        String path = req.path();
+        if (path == null || path.isEmpty()) {
+            path = "/";
+        }
+        StringBuilder sb = new StringBuilder();
+        sb.append(req.method()).append(' ').append(path).append(' ').append(version).append("\r\n");
+        for (HttpHeader header : req.headers()) {
+            sb.append(header.name()).append(": ").append(header.value()).append("\r\n");
+        }
+        sb.append("\r\n");
+        String body = req.bodyToString();
+        if (body != null && !body.isEmpty()) {
+            sb.append(body);
+        }
+        if (sb.length() > MAX_RAW_REQUEST) {
+            return null;
+        }
+        return sb.toString();
     }
 
     private static boolean isJson(String contentType) {

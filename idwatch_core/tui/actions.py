@@ -1,21 +1,18 @@
-"""Filter, sort, and formatting helpers for the TUI (pure functions)."""
+"""Filter and ordering helpers for the TUI (pure functions)."""
 from ..status import STATUS_VALUES
 
-SORT_MODES = ["method-grouped", "priority", "hits", "method", "path"]
 TAG_MODES = ["all", "MT", "BULK"]
 METHOD_MODES = ["all", "DELETE", "PUT", "PATCH", "POST", "GET"]
-# Fixed method-group order in the default Endpoints view.
+# Fixed method-group order inside each status section.
 METHOD_ORDER = ["DELETE", "PUT", "PATCH", "POST", "GET", "HEAD"]
 
-_PRIORITY = {
-    "DELETE": 0, "PUT": 0, "PATCH": 0,
-    "POST": 1,
-    "GET": 2, "HEAD": 2,
-}
 
-
-def priority(method):
-    return _PRIORITY.get((method or "").upper(), 3)
+def status_rank(status):
+    value = (status or "TODO").upper()
+    try:
+        return STATUS_VALUES.index(value)
+    except ValueError:
+        return 0
 
 
 def method_rank(method):
@@ -49,23 +46,19 @@ def template_matches_prefix(template, prefix):
     return t == p or t.startswith(p + "/")
 
 
-def sort_groups(groups, mode):
-    """Sort groups by the active mode. Default groups by fixed method order,
-    then alphabetical path inside each method group."""
-    mode = mode or "method-grouped"
-    if mode == "method-grouped":
-        return sorted(
-            groups,
-            key=lambda g: (method_rank(g.method), (g.template or "").lower(),
-                           g.template or "", g.method or ""),
-        )
-    if mode == "hits":
-        return sorted(groups, key=lambda g: (-g.hits, priority(g.method), g.template))
-    if mode == "method":
-        return sorted(groups, key=lambda g: ((g.method or ""), g.template or ""))
-    if mode in ("path", "template"):
-        return sorted(groups, key=lambda g: (g.template or "", g.method or ""))
-    return sorted(groups, key=lambda g: (priority(g.method), g.method or "", g.template or ""))
+def order_groups(groups):
+    """Fixed worklist order: status section first (TODO..SKIP), then method,
+    then path. There is no user-selectable sort mode."""
+    return sorted(
+        groups,
+        key=lambda g: (
+            status_rank(getattr(g, "status", "TODO")),
+            method_rank(g.method),
+            (g.template or "").lower(),
+            g.template or "",
+            (g.method or "").upper(),
+        ),
+    )
 
 
 def group_matches_text(group, text):
