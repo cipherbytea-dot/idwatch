@@ -7,7 +7,7 @@ Traffic/report files are never written from here. Permitted runtime writes:
 """
 from collections import deque
 
-from ..status import key_string
+from ..status import group_key_of, key_string
 
 LIVE = "live"
 VIEWER = "viewer"
@@ -24,6 +24,10 @@ class TUIDataSource:
         self.ids_file = ids_file
         self.status_store = status_store
         self._events = deque(maxlen=max_events)
+        # None means show all groups. After a TUI history clear this becomes a
+        # set of keys touched by new matched events; old groups stay in state
+        # (and final reports) but are hidden from the TUI until hit again.
+        self._visible_keys = None
         self.event_count = 0
         self.matched_count = 0
         if self.status_store is not None:
@@ -38,11 +42,23 @@ class TUIDataSource:
         if event.get("matched"):
             self.matched_count += 1
 
-    def clear_display_events(self):
-        """Clear only the TUI event history; CSV/sidecar files stay intact."""
+    def clear_display_history(self):
+        """Clear only TUI history; CSV/sidecar/report state stay intact."""
         self._events.clear()
         self.event_count = 0
         self.matched_count = 0
+        self._visible_keys = set()
+
+    def touch_group(self, group):
+        """Mark a group as seen again after a display clear."""
+        if self._visible_keys is not None:
+            self._visible_keys.add(group_key_of(group))
+
+    def _visible_groups(self):
+        groups = list(self.state.groups.values())
+        if self._visible_keys is not None:
+            groups = [g for g in groups if group_key_of(g) in self._visible_keys]
+        return groups
 
     def sync_groups(self):
         """Apply persisted status/notes to groups (including newly arrived ones)."""
@@ -97,18 +113,32 @@ class TUIDataSource:
 
     def groups(self):
         self.sync_groups()
-        return self.state.sorted_groups()
+        groups = self._visible_groups()
+        return sorted(
+            groups,
+            key=lambda g: (
+                g.method or "",
+                g.template or "",
+                g.body_keys or (),
+                getattr(g, "query_keys", ()) or (),
+            ),
+        )
 
     def coverage(self):
         """seed -> list of (method, template, tags), sorted by template."""
         out = {}
+        visible = None if self._visible_keys is None else self._visible_keys
         for seed, endpoints in self.state.coverage.items():
             items = []
             for key in endpoints:
+                if visible is not None and key not in visible:
+                    continue
                 method, template, _body_keys, _query_keys = key
                 group = self.state.groups.get(key)
                 tags = group.tags if group is not None else set()
                 items.append((method, template, tags))
+            if not items:
+                continue
             # Dedup identical (method, template) endpoints defensively.
             seen = set()
             unique = []
@@ -133,8 +163,8 @@ class TUIDataSource:
         return {seed: "id" for seed in sorted(found)}
 
     def status_counts(self):
-        counts = {"TODO": 0, "TESTED": 0, "VULN": 0, "SAFE": 0, "SKIP": 0}
-        for g in self.state.groups.values():
+        counts = {"TODO": 0, "VULN": 0, "SAFE": 0, "TESTED": 0, "SKIP": 0}
+        for g in self._visible_groups():
             status = (getattr(g, "status", "TODO") or "TODO").upper()
             if status not in counts:
                 status = "TODO"
@@ -143,8 +173,8 @@ class TUIDataSource:
 
     def snapshot(self):
         """Cheap signature used by screens to skip redundant redraws."""
-        groups = self.state.groups
-        hits = sum(g.hits for g in groups.values())
+        groups = self._visible_groups()
+        hits = sum(g.hits for g in groups)
         counts = self.status_counts()
         return (
             len(groups), hits, len(self._events),

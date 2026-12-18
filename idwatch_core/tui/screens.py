@@ -21,6 +21,25 @@ def _source(screen):
     return screen.app.source
 
 
+def _confirm_clear_history(screen):
+    """Shared clear-history confirmation flow (Events and Endpoints)."""
+    def apply(confirmed):
+        if not confirmed:
+            return
+        _source(screen).clear_display_history()
+        screen.refresh_from_source(force=True)
+        screen.notify("history TUI dibersihkan (CSV tidak dihapus)")
+
+    screen.app.push_screen(
+        ConfirmModal(
+            "Hapus history TUI?",
+            "Yakin ingin menghapus history TUI di layar ini? "
+            "File CSV/sidecar tetap aman; request baru memuat ulang status.",
+        ),
+        apply,
+    )
+
+
 class NotesModal(ModalScreen):
     """Simple modal input for editing one candidate's notes."""
 
@@ -345,7 +364,7 @@ class EndpointsScreen(_BaseScreen):
     SCREEN_LABEL = "Endpoints"
     LEGEND = [
         ("1-4/?", "screens"), ("/", "filter"), ("x", "status"),
-        ("enter", "detail"), ("n", "notes"),
+        ("enter", "detail"), ("ctrl+d", "clear"), ("n", "notes"),
         ("u", "TODO"), ("m", "method"), ("t", "tag"), ("c", "url"),
         ("C", "body"), ("q", "quit"),
     ]
@@ -355,6 +374,7 @@ class EndpointsScreen(_BaseScreen):
         Binding("m", "cycle_method", "Method filter", show=False),
         Binding("u", "toggle_todo", "Only TODO", show=False),
         Binding("x", "cycle_status", "Change status", show=False),
+        Binding("ctrl+d", "clear_history", "Clear history", show=False),
         Binding("n", "edit_notes", "Edit notes", show=False),
         Binding("c", "copy_url", "Copy URL", show=False),
         Binding("C", "copy_body", "Copy body", show=False),
@@ -445,6 +465,9 @@ class EndpointsScreen(_BaseScreen):
     def action_toggle_detail(self):
         detail = self.query_one("#detail", DetailPanel)
         detail.toggle_class("hidden")
+
+    def action_clear_history(self):
+        _confirm_clear_history(self)
 
     def action_open_filter(self):
         box = self.query_one("#filter", Input)
@@ -735,21 +758,7 @@ class EventsScreen(_BaseScreen):
         self.refresh_from_source(force=True)
 
     def action_clear_history(self):
-        def apply(confirmed):
-            if not confirmed:
-                return
-            _source(self).clear_display_events()
-            self.refresh_from_source(force=True)
-            self.notify("history TUI dibersihkan (CSV tidak dihapus)")
-
-        self.app.push_screen(
-            ConfirmModal(
-                "Hapus history TUI?",
-                "Yakin ingin menghapus history event di TUI? "
-                "File CSV tetap aman; status tetap dimuat dari sidecar.",
-            ),
-            apply,
-        )
+        _confirm_clear_history(self)
 
     def action_copy_event(self):
         log = self.query_one("#events", EventLog)
@@ -792,6 +801,7 @@ HELP_TEXT = """\
      section status barunya.
   n  Edit notes            u  Toggle "only TODO" filter
   c  Copy example_url      C  Copy example_body
+  ctrl+d  Clear history TUI (konfirmasi; CSV/sidecar tidak dihapus)
 
   Tabel dikelompokkan per status (atas \u2192 bawah):
   TODO, VULN, SAFE, TESTED, SKIP.

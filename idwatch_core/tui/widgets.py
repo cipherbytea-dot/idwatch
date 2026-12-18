@@ -75,7 +75,7 @@ class SessionHeader(Vertical):
             values = getattr(source, "scopes", []) or []
         scope = ", ".join(values) if values else "-"
         seeds = len(source.seeds())
-        groups = len(source.state.groups)
+        groups = len(source.groups())
         counts = source.status_counts()
 
         line1 = Text()

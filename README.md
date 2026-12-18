@@ -269,7 +269,7 @@ section, urutan method tetap (`DELETE → PUT → PATCH → POST → GET → HEA
 | `u` | Toggle filter "hanya TODO" |
 | `c` / `C` | Copy `example_url` / `example_body` (Events: copy event; Coverage: copy semua endpoint seed) |
 | `f` | Toggle auto-follow di screen Events |
-| `ctrl+d` | Di Events: hapus history tampilan TUI (dengan konfirmasi; CSV/sidecar tidak dihapus) |
+| `ctrl+d` | Clear history TUI dengan konfirmasi (tersedia di Endpoints dan Events); CSV/sidecar/report tidak dihapus |
 | `g` | Di Sitemap: buka Endpoints terfilter prefix path node terpilih (tampil di header; `esc` clear) |
 
 Detail panel menampilkan `keys:` (nama param query untuk query, `body_keys` untuk body,
@@ -287,9 +287,11 @@ Endpoints dengan filter prefix path node tersebut.
 untuk melihat sisa `TODO`. Status disimpan di `BASE.status.csv` dan menempel pada signature
 endpoint lintas sesi. Gunakan `--out` yang sama per target agar status terbawa.
 
-**Clear history TUI:** di screen Events, `ctrl+d` membuka konfirmasi untuk menghapus history
-event yang tampil di TUI. File `BASE.events.csv` dan `BASE.status.csv` tidak dihapus; saat
-request baru masuk, worklist/status tetap dimuat dari sidecar/CSV.
+**Clear history TUI:** `ctrl+d` tersedia di screen Endpoints dan Events dan membuka
+konfirmasi sebelum menghapus history tampilan TUI. Di Endpoints, group lama disembunyikan
+dari tabel sampai endpoint tersebut mendapat hit baru; event/group baru muncul lagi dengan
+status/notes yang dimuat dari sidecar. File `BASE.events.csv`, `BASE.status.csv`, dan report
+tidak dihapus, dan report saat exit tetap memuat seluruh worklist.
 
 **Seed & scope saat runtime:**
 - `i` menambah seed ke memori dan append ke ids-file (`--ids-file`, default `ids.txt`).

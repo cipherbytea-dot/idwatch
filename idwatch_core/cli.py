@@ -358,6 +358,8 @@ def _run_server(argv):
                 body_template=result.body_template,
                 example_body=example_body, tags=result.tags,
             )
+            if tui_source is not None:
+                tui_source.touch_group(group)
             writer.append({
                 "timestamp": timestamp,
                 "method": method,
