@@ -1,0 +1,475 @@
+"""CLI: argparse, export subcommand, SIGINT finalization, live feed."""
+import argparse
+import os
+import re
+import signal
+import sys
+import threading
+from urllib.parse import urlsplit
+
+from .grouping import GroupingState
+from .ingest import create_ingest_server
+from .matcher import match_event, path_allowed
+from .report import EventWriter, read_events, truncate, write_grouped
+from .scope import ScopeStore
+from .seeds import SeedStore
+from .status import StatusStore
+from .utils import MAX_BODY_DEFAULT, now_iso
+
+
+def _build_main_parser():
+    parser = argparse.ArgumentParser(
+        prog="idwatch.py",
+        description=(
+            "Passive BOLA discovery from Burp-mirrored HTTP traffic. "
+            "Never sends requests to targets."
+        ),
+        epilog=(
+            "Subcommands: python idwatch.py export --out BASE  "
+            "(rebuild BASE.csv + BASE.xlsx + BASE.sitemap.csv from BASE.events.csv);  "
+            "python idwatch.py tui --out BASE  (viewer TUI over an existing report)."
+        ),
+    )
+    parser.add_argument(
+        "--scope", action="append", default=[], metavar="VALUE",
+        help=(
+            "Repeatable (OR). Domain like vercel.com (host or subdomain) or URL "
+            "prefix like https://vercel.com/api. Union with BASE.scope.txt at startup."
+        ),
+    )
+    parser.add_argument("--include", metavar="REGEX", help="Keep only paths matching REGEX.")
+    parser.add_argument("--exclude", metavar="REGEX", help="Drop paths matching REGEX.")
+    parser.add_argument(
+        "--ids-file", default="ids.txt", metavar="PATH",
+        help="Seed file, one full ID per line, hot-reloaded (default: ids.txt).",
+    )
+    parser.add_argument(
+        "--id", action="append", default=[], metavar="[label=]VALUE",
+        help=(
+            "Extra seed (repeatable). Optional label gives placeholder {label}; "
+            "without label placeholder is {id}."
+        ),
+    )
+    parser.add_argument(
+        "--out", default="report", metavar="BASE",
+        help=(
+            "Output base path (default: report) -> BASE.events.csv, BASE.csv, "
+            "BASE.xlsx, BASE.sitemap.csv."
+        ),
+    )
+    parser.add_argument("--port", type=int, default=9000, help="Ingest port (default: 9000).")
+    parser.add_argument(
+        "--max-body", type=int, default=MAX_BODY_DEFAULT, metavar="BYTES",
+        help="Max JSON body bytes to scan (default: 65536).",
+    )
+    parser.add_argument(
+        "--proxy-only", action="store_true",
+        help="Only keep events whose source is proxy.",
+    )
+    parser.add_argument(
+        "--learn", action="store_true",
+        help="Reserved positional learning flag (default OFF; no-op in MVP).",
+    )
+    parser.add_argument(
+        "--tui", action="store_true",
+        help="Open the interactive TUI (requires: pip install textual).",
+    )
+    return parser
+
+
+def _as_int_or_blank(value):
+    if isinstance(value, bool):
+        return ""
+    if isinstance(value, int):
+        return value
+    if isinstance(value, float) and value == value:
+        return int(value)
+    return ""
+
+
+def _state_from_rows(rows):
+    """Rebuild grouping state from BASE.events.csv rows (export)."""
+    state = GroupingState()
+    for row in rows:
+        seeds = [s for s in (row.get("matched_seed") or "").split(";") if s]
+        if not seeds:
+            continue
+        locations = {loc for loc in (row.get("locations") or "").split(";") if loc}
+        tags = {tag for tag in (row.get("tags") or "").split(";") if tag}
+        body_keys = [k for k in (row.get("body_keys") or "").split(";") if k]
+        query_keys = [k for k in (row.get("query_keys") or "").split(";") if k]
+        raw_status = row.get("http_status")
+        if raw_status is None:
+            raw_status = row.get("status") or ""
+        try:
+            http_status = int(raw_status or "")
+        except ValueError:
+            http_status = raw_status or ""
+        try:
+            resp_len = int(row.get("resp_len") or "")
+        except ValueError:
+            resp_len = row.get("resp_len") or ""
+        state.add_event(
+            timestamp=row.get("timestamp") or "",
+            method=row.get("method") or "",
+            url=row.get("url") or "",
+            http_status=http_status,
+            resp_len=resp_len,
+            source=row.get("source") or "",
+            template=row.get("template") or "",
+            locations=locations,
+            matched_seeds=seeds,
+            body_keys=body_keys,
+            query_keys=query_keys,
+            body_template=row.get("body_template") or "",
+            example_body=row.get("example_body") or "",
+            tags=tags,
+        )
+    return state
+
+
+def _run_export(argv):
+    parser = argparse.ArgumentParser(
+        prog="idwatch.py export",
+        description="Rebuild BASE.csv and BASE.xlsx from BASE.events.csv.",
+    )
+    parser.add_argument(
+        "--out", default="report", metavar="BASE",
+        help="Output base path (default: report).",
+    )
+    args = parser.parse_args(argv)
+    base = args.out
+    events_path = base + ".events.csv"
+    if not os.path.exists(events_path):
+        print(f"[error] {events_path} not found", file=sys.stderr)
+        return 2
+    rows = read_events(events_path)
+    state = _state_from_rows(rows)
+    grouped = state.sorted_groups()
+    status_store = StatusStore(base + ".status.csv")
+    write_grouped(base, grouped, state.coverage_rows(), status_store=status_store)
+    print(
+        f"[export] {len(rows)} events, {len(grouped)} groups -> "
+        f"{base}.csv, {base}.xlsx, {base}.sitemap.csv"
+    )
+    return 0
+
+
+def _run_tui_viewer(argv):
+    """Viewer TUI over an existing report (no ingest server)."""
+    parser = argparse.ArgumentParser(
+        prog="idwatch.py tui",
+        description="Browse an existing idwatch report in a viewer TUI.",
+    )
+    parser.add_argument(
+        "--out", default="report", metavar="BASE",
+        help="Output base path to read (default: report).",
+    )
+    parser.add_argument(
+        "--ids-file", default="ids.txt", metavar="PATH",
+        help="Seed file written by TUI seed edits (default: ids.txt).",
+    )
+    args = parser.parse_args(argv)
+    base = args.out
+    events_path = base + ".events.csv"
+    if not os.path.exists(events_path):
+        print(f"[error] {events_path} not found", file=sys.stderr)
+        return 2
+
+    try:
+        from .tui.app import IdWatchApp
+        from .tui.data import TUIDataSource, VIEWER
+    except ImportError:
+        print(
+            "TUI requires 'textual'. Install with: pip install textual",
+            file=sys.stderr,
+        )
+        return 1
+
+    rows = read_events(events_path)
+    state = _state_from_rows(rows)
+    status_store = StatusStore(base + ".status.csv")
+    status_store.merge_into_groups(state.groups.values())
+    seed_store = SeedStore(args.ids_file, [])
+    scope_store = ScopeStore(
+        base, [], warn=lambda msg: print(f"[warn] {msg}", file=sys.stderr)
+    )
+    source = TUIDataSource(
+        VIEWER, state, seed_store=seed_store, scope_store=scope_store,
+        ids_file=args.ids_file, status_store=status_store,
+    )
+    for row in rows:
+        seeds = row.get("matched_seed") or ""
+        raw_status = row.get("http_status")
+        if raw_status is None:
+            raw_status = row.get("status") or ""
+        source.record_event({
+            "timestamp": row.get("timestamp") or "",
+            "method": row.get("method") or "",
+            "template": row.get("template") or "",
+            "url": row.get("url") or "",
+            "http_status": raw_status,
+            "seed": seeds,
+            "tags": row.get("tags") or "",
+            "matched": bool(seeds),
+            "reason": "" if seeds else "skip",
+        })
+    IdWatchApp(source).run()
+    return 0
+
+
+def _run_server(argv):
+    parser = _build_main_parser()
+    args = parser.parse_args(argv)
+
+    if args.max_body <= 0:
+        parser.error("--max-body must be greater than 0")
+    # --learn accepted; positional learning is intentionally inactive by default.
+
+    try:
+        scope_store = ScopeStore(
+            args.out, args.scope,
+            warn=lambda msg: print(f"[warn] {msg}", file=sys.stderr),
+        )
+    except ValueError as exc:
+        parser.error(str(exc))
+    if not scope_store.has_rules():
+        parser.error(
+            "at least one --scope or non-empty BASE.scope.txt is required "
+            "(default deny)"
+        )
+    try:
+        include_re = re.compile(args.include) if args.include else None
+        exclude_re = re.compile(args.exclude) if args.exclude else None
+    except re.error as exc:
+        parser.error(f"invalid regex: {exc}")
+
+    seed_store = SeedStore(args.ids_file, args.id)
+    events_path = args.out + ".events.csv"
+    if os.path.exists(events_path):
+        existing_rows = read_events(events_path)
+        state = _state_from_rows(existing_rows)
+    else:
+        state = GroupingState()
+    lock = threading.Lock()
+    writer = EventWriter(args.out)
+    status_store = StatusStore(args.out + ".status.csv")
+    stats = {"received": 0, "matched": 0}
+
+    # TUI bridge (in-memory only, never persisted). Created even before the
+    # textual import so the ingest callback can stay identical in both modes.
+    tui_source = None
+    if getattr(args, "tui", False):
+        from .tui.data import LIVE, TUIDataSource
+        tui_source = TUIDataSource(
+            LIVE, state, seed_store=seed_store, scope_store=scope_store,
+            ids_file=args.ids_file, status_store=status_store,
+        )
+
+    def process(event):
+        with lock:
+            stats["received"] += 1
+            seed_store.refresh()
+
+            method = event.get("method")
+            url = event.get("url")
+            if not isinstance(method, str) or not isinstance(url, str):
+                return
+            method = method.strip()
+            if not method or not url:
+                return
+
+            timestamp = event.get("timestamp")
+            if not isinstance(timestamp, str) or not timestamp:
+                timestamp = now_iso()
+            status = _as_int_or_blank(event.get("status"))
+            try:
+                path_only = urlsplit(url).path or "/"
+            except ValueError:
+                path_only = "/"
+
+            def record(matched, template=None, seed="", tags="", reason=""):
+                if tui_source is None:
+                    return
+                tui_source.record_event({
+                    "timestamp": timestamp, "method": method,
+                    "template": template or path_only, "url": url,
+                    "http_status": status, "seed": seed, "tags": tags,
+                    "matched": matched, "reason": reason,
+                })
+
+            source = event.get("source")
+            if not isinstance(source, str) or not source:
+                source = "other"
+            if args.proxy_only and source != "proxy":
+                record(False, reason="source")
+                return
+
+            # Drop-before-store: out-of-scope / filtered traffic is never written.
+            if not scope_store.match(url):
+                record(False, reason="out-of-scope")
+                return
+            if not path_allowed(url, include_re, exclude_re):
+                record(False, reason="filtered")
+                return
+
+            resp_len = _as_int_or_blank(event.get("resp_len"))
+            content_type = event.get("content_type")
+            if not isinstance(content_type, str):
+                content_type = ""
+
+            body = event.get("body")
+            if body is not None and not isinstance(body, str):
+                body = None
+            if isinstance(body, str) and args.max_body > 0:
+                if len(body.encode("utf-8", "ignore")) > args.max_body:
+                    body = None
+
+            try:
+                result = match_event(url, body, seed_store)
+            except Exception:
+                record(False, reason="error")
+                return
+            if not result.matched:
+                record(False, reason="no-seed")
+                return
+
+            stats["matched"] += 1
+            seeds_text = ";".join(sorted(result.matched_seeds))
+            tags_text = ";".join(sorted(result.tags))
+            locs_text = ";".join(sorted(result.locations))
+            keys_text = ";".join(result.body_keys)
+            qkeys_text = ";".join(result.query_keys)
+            example_body = body if body is not None else ""
+
+            group = state.add_event(
+                timestamp=timestamp, method=method, url=url, http_status=status,
+                resp_len=resp_len, source=source, template=result.template,
+                locations=result.locations, matched_seeds=result.matched_seeds,
+                body_keys=result.body_keys, query_keys=result.query_keys,
+                body_template=result.body_template,
+                example_body=example_body, tags=result.tags,
+            )
+            writer.append({
+                "timestamp": timestamp,
+                "method": method,
+                "url": url,
+                "http_status": status,
+                "resp_len": resp_len,
+                "source": source,
+                "content_type": content_type,
+                "id_location": result.id_location,
+                "locations": locs_text,
+                "template": result.template,
+                "matched_seed": seeds_text,
+                "body_keys": keys_text,
+                "query_keys": qkeys_text,
+                "body_template": truncate(result.body_template),
+                "example_body": truncate(example_body),
+                "tags": tags_text,
+            })
+            print(
+                f"[{timestamp}] {method} {result.template} "
+                f"seed={seeds_text} loc={result.id_location} "
+                f"http_status={status} tags={tags_text} hits={group.hits}",
+                flush=True,
+            )
+            record(True, result.template, seeds_text, tags_text)
+
+    def _handle_term(signum, frame):
+        raise KeyboardInterrupt()
+
+    try:
+        signal.signal(signal.SIGTERM, _handle_term)
+    except (ValueError, OSError):
+        pass
+
+    server = create_ingest_server(args.port, process)
+    scope_display = ", ".join(scope_store.raw_values()) or "-"
+    print(
+        f"[idwatch] listening on http://127.0.0.1:{args.port}/ingest | "
+        f"scopes={scope_display} | seeds={len(seed_store.snapshot())} | "
+        f"out={args.out}",
+        flush=True,
+    )
+
+    tui_app = None
+    if tui_source is not None:
+        try:
+            from .tui.app import IdWatchApp
+        except ImportError:
+            print(
+                "[warn] TUI requires 'textual'. Install with: pip install textual",
+                file=sys.stderr,
+            )
+            print("[warn] falling back to plain CLI mode", file=sys.stderr)
+            tui_source = None
+        else:
+            tui_app = IdWatchApp(tui_source)
+
+    if tui_app is not None:
+        # Ingest keeps running in a background thread while the TUI owns stdin.
+        server_thread = threading.Thread(
+            target=server.serve_forever,
+            kwargs={"poll_interval": 0.25},
+            daemon=True,
+            name="idwatch-ingest",
+        )
+        server_thread.start()
+        try:
+            tui_app.run()
+        finally:
+            try:
+                server.shutdown()
+                server.server_close()
+            except Exception:
+                pass
+            with lock:
+                grouped = state.sorted_groups()
+                write_grouped(
+                    args.out, grouped, state.coverage_rows(),
+                    status_store=status_store,
+                )
+                writer.close()
+                print(
+                    f"[idwatch] summary: received={stats['received']} "
+                    f"matched={stats['matched']} groups={len(grouped)}"
+                )
+        return 0
+
+    try:
+        server.serve_forever(poll_interval=0.25)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        try:
+            server.server_close()
+        except Exception:
+            pass
+        with lock:
+            grouped = state.sorted_groups()
+            write_grouped(
+                args.out, grouped, state.coverage_rows(),
+                status_store=status_store,
+            )
+            writer.close()
+            print(
+                f"[idwatch] summary: received={stats['received']} "
+                f"matched={stats['matched']} groups={len(grouped)}"
+            )
+            print(
+                f"[idwatch] wrote {args.out}.events.csv, {args.out}.csv, "
+                f"{args.out}.sitemap.csv "
+                f"(+ {args.out}.xlsx if openpyxl is installed)"
+            )
+    return 0
+
+
+def main(argv=None):
+    if argv is None:
+        argv = sys.argv[1:]
+    if argv and argv[0] == "export":
+        return _run_export(argv[1:])
+    if argv and argv[0] == "tui":
+        return _run_tui_viewer(argv[1:])
+    return _run_server(argv)
