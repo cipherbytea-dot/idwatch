@@ -351,8 +351,11 @@ def _run_server(argv):
                 return
 
             # Small responses carry no useful object data; drop before matching.
+            # Only apply to GET; non-GET (POST, PUT, PATCH, DELETE, etc.)
+            # can have meaningful empty responses (204, 304, etc.).
             resp_len = _as_int_or_blank(event.get("resp_len"))
-            if resp_len is None or resp_len < 700:
+            method_upper = (method or "").upper()
+            if method_upper == "GET" and (resp_len is None or resp_len < 700):
                 record(False, reason="small-response")
                 return
 
