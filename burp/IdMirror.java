@@ -104,12 +104,20 @@ public class IdMirror implements BurpExtension {
         }
 
         // Baseline response body for autorize comparison (JSON/text only).
-        // Oversized/non-text responses leave resp_body = null.
+        // GET: only capture if respLen >= 700 bytes.
+        // Non-GET (POST, PUT, PATCH, DELETE, HEAD, OPTIONS, etc.): always capture.
         String respContentType = response.headerValue("Content-Type");
         String respBody = null;
-        if (respContentType != null
+        boolean shouldRecordRespBody = false;
+        if ("GET".equalsIgnoreCase(method)) {
+            shouldRecordRespBody = respLen >= 700;
+        } else {
+            shouldRecordRespBody = true; // Non-GET: always record (including len == 0)
+        }
+        if (shouldRecordRespBody
+                && respContentType != null
                 && isTextual(respContentType)
-                && response.body().length() <= MAX_RESP_BODY) {
+                && respLen <= MAX_RESP_BODY) {
             respBody = response.bodyToString();
         }
 

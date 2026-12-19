@@ -5,12 +5,15 @@ Traffic/report files are never written from here. Permitted runtime writes:
 - seed additions to the configured ids-file (TUI key i)
 - scope list persistence to BASE.scope.txt (TUI key o)
 """
+import asyncio
 import csv
+import hashlib
 import json
 import os
 from collections import deque
 
 from ..grouping import normalize_template
+from ..report import write_grouped
 from ..status import (
     FindingsStatusStore, finding_key_of, group_key_of, key_string, keys_of,
 )
@@ -44,6 +47,17 @@ class TUIDataSource:
         self.findings_status_store = FindingsStatusStore(
             self.get_findings_status_path()
         )
+        # Auto-write grouped report every 10s (live mode only)
+        self._auto_write_task = None
+        self._last_groups_hash = None
+        if self.mode == LIVE:
+            try:
+                asyncio.get_running_loop()
+            except RuntimeError:
+                # No running event loop (e.g., unit tests); auto-write will not run
+                pass
+            else:
+                self._schedule_auto_write()
 
     # --- ingest thread side (in-memory only) -------------------------------
 
@@ -344,7 +358,7 @@ class TUIDataSource:
         return {seed: "id" for seed in sorted(found)}
 
     def status_counts(self):
-        counts = {"TODO": 0, "VULN": 0, "SAFE": 0, "TESTED": 0, "SKIP": 0}
+        counts = {"TODO": 0, "VULN": 0, "SAFE": 0}
         for g in self._visible_groups():
             status = (getattr(g, "status", "TODO") or "TODO").upper()
             if status not in counts:
@@ -359,6 +373,49 @@ class TUIDataSource:
         counts = self.status_counts()
         return (
             len(groups), hits, len(self._events),
-            counts["TODO"], counts["TESTED"], counts["VULN"],
-            counts["SAFE"], counts["SKIP"],
+            counts["TODO"], counts["VULN"], counts["SAFE"],
         )
+
+    # --- auto-write grouped report (live mode, every 10s) --------------------
+
+    def _schedule_auto_write(self):
+        """Start the background auto-write task."""
+        if self._auto_write_task is not None:
+            self._auto_write_task.cancel()
+        self._auto_write_task = asyncio.create_task(self._auto_write_loop())
+
+    async def _auto_write_loop(self):
+        """Periodically write grouped report if groups have changed."""
+        try:
+            while True:
+                await asyncio.sleep(10)
+                self._maybe_write_grouped()
+        except asyncio.CancelledError:
+            pass
+
+    def _maybe_write_grouped(self):
+        """Write grouped CSV/XLSX if groups have changed since last write."""
+        # Compute hash of current groups for change detection
+        groups_data = []
+        for g in self.state.groups.values():
+            groups_data.append((
+                g.method, g.template,
+                tuple(sorted(g.body_keys or ())),
+                tuple(sorted(getattr(g, "query_keys", ()) or ())),
+                g.hits,
+            ))
+        groups_str = str(sorted(groups_data))
+        h = hashlib.md5(groups_str.encode()).hexdigest()
+        if h == self._last_groups_hash:
+            return
+        self._last_groups_hash = h
+
+        # Write grouped report
+        try:
+            from ..grouping import make_coverage_rows
+            base = self.worklist_path.replace(".csv", "")
+            coverage = make_coverage_rows(self.state.groups.values())
+            write_grouped(base, self.state.groups.values(), coverage, self.status_store)
+        except Exception:
+            # Silently ignore write errors (don't crash TUI)
+            pass

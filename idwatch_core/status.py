@@ -10,9 +10,9 @@ import os
 from .grouping import normalize_template
 from .utils import now_iso
 
-# Canonical display/cycle order: TODO (top) -> VULN -> SAFE -> TESTED -> SKIP (bottom).
+# Canonical display/cycle order: TODO (top) -> VULN -> SAFE (bottom).
 # Used for validation, the `x` cycle, table section headers, and counters.
-STATUS_VALUES = ("TODO", "VULN", "SAFE", "TESTED", "SKIP")
+STATUS_VALUES = ("TODO", "VULN", "SAFE")
 STATUS_FIELDS = ["group_key", "status", "notes", "updated_at"]
 
 

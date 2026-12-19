@@ -1,7 +1,9 @@
 """Main Textual application for idwatch."""
+import csv
 import os
 import subprocess
 import sys
+import tempfile
 import threading
 
 from textual.app import App
@@ -32,6 +34,30 @@ def _project_root():
             break
         current = parent
     return os.path.dirname(os.path.dirname(start))
+
+
+def _worklist_group_key(row):
+    """Compute group key from worklist CSV row (same format as findings.status.csv)."""
+    method = (row.get("method") or "").upper().strip()
+    template = (row.get("template") or "").strip()
+    body_keys = tuple(sorted(k.strip() for k in (row.get("body_keys") or "").split(";") if k.strip()))
+    query_keys = tuple(sorted(k.strip() for k in (row.get("query_keys") or "").split(";") if k.strip()))
+    return "|".join([method, template, ";".join(body_keys), ";".join(query_keys)])
+
+
+def _load_checked_keys(status_path):
+    """Load checked keys from findings.status.csv."""
+    checked = set()
+    if not os.path.exists(status_path):
+        return checked
+    try:
+        with open(status_path, "r", newline="", encoding="utf-8") as fh:
+            for row in csv.DictReader(fh):
+                if (row.get("checked") or "").strip().lower() == "true":
+                    checked.add((row.get("group_key") or "").strip())
+    except Exception:
+        pass
+    return checked
 
 
 APP_CSS = """
@@ -435,7 +461,8 @@ class IdWatchApp(App):
     # --- background autorize launch (Endpoints Shift+A) --------------------
 
     def run_autorize_background(self):
-        """Launch autorize subprocess without blocking the TUI."""
+        """Launch autorize subprocess without blocking the TUI.
+        Filters worklist to only include unchecked findings (checked in Compare screen)."""
         if self._blocked_for_edit_key():
             return
         if self._autorize_proc is not None and self._autorize_proc.poll() is None:
@@ -446,7 +473,8 @@ class IdWatchApp(App):
         get_findings = getattr(self.source, "get_findings_path", None)
         get_base = getattr(self.source, "get_findings_base", None)
         get_log = getattr(self.source, "get_autorize_log_path", None)
-        if not all((get_worklist, get_profiles, get_findings, get_base, get_log)):
+        get_status = getattr(self.source, "get_findings_status_path", None)
+        if not all((get_worklist, get_profiles, get_findings, get_base, get_log, get_status)):
             self.notify("path autorize tidak tersedia", severity="error")
             return
         worklist = str(get_worklist())
@@ -466,6 +494,40 @@ class IdWatchApp(App):
         findings_path = str(get_findings())
         findings_base = str(get_base())
         log_path = str(get_log())
+        status_path = str(get_status())
+
+        # Load checked keys from sidecar
+        checked_keys = _load_checked_keys(status_path)
+
+        # Filter worklist: only unchecked rows
+        filtered_rows = []
+        try:
+            with open(worklist, "r", newline="", encoding="utf-8") as fh:
+                reader = csv.DictReader(fh)
+                fieldnames = reader.fieldnames
+                for row in reader:
+                    gk = _worklist_group_key(row)
+                    if gk not in checked_keys:
+                        filtered_rows.append(row)
+        except Exception as exc:
+            self.notify(f"gagal baca worklist: {exc}", severity="error")
+            return
+
+        if not filtered_rows:
+            self.notify("Semua findings sudah di-check; tidak ada yang di-autorize", severity="warning")
+            return
+
+        # Write filtered worklist to temp file
+        temp_fd, temp_worklist = tempfile.mkstemp(suffix=".csv", prefix="autorize_", text=True)
+        try:
+            with os.fdopen(temp_fd, "w", newline="", encoding="utf-8") as fh:
+                writer = csv.DictWriter(fh, fieldnames=fieldnames)
+                writer.writeheader()
+                writer.writerows(filtered_rows)
+        except Exception as exc:
+            self.notify(f"gagal tulis worklist temporary: {exc}", severity="error")
+            return
+
         try:
             parent = os.path.dirname(os.path.abspath(log_path))
             if parent:
@@ -473,7 +535,7 @@ class IdWatchApp(App):
             root = _project_root()
             cmd = [
                 sys.executable, "-m", "autorize.autorize",
-                "--worklist", worklist,
+                "--worklist", temp_worklist,
                 "--profiles", profiles,
                 "--out", findings_base,
             ]
@@ -490,9 +552,14 @@ class IdWatchApp(App):
                 )
         except Exception as exc:
             self.notify(f"gagal menjalankan autorize: {exc}", severity="error")
+            try:
+                os.unlink(temp_worklist)
+            except Exception:
+                pass
             return
         self._autorize_proc = proc
-        self.notify(f"Autorize started (log: {log_path})")
+        self._autorize_temp_worklist = temp_worklist
+        self.notify(f"Autorize started (log: {log_path}, {len(filtered_rows)} unchecked)")
 
         def wait_worker():
             returncode = proc.wait()
@@ -503,6 +570,11 @@ class IdWatchApp(App):
                 )
             except Exception:
                 pass
+            finally:
+                try:
+                    os.unlink(temp_worklist)
+                except Exception:
+                    pass
 
         threading.Thread(
             target=wait_worker, name="autorize-wait", daemon=True,

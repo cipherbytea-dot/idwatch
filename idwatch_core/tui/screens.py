@@ -1142,6 +1142,10 @@ class CompareScreen(_BaseScreen):
         Binding("j", "cursor_down", "Next finding", show=False),
         Binding("k", "cursor_up", "Previous finding", show=False),
         Binding("c", "copy_finding", "Copy finding JSON", show=False),
+        Binding("up", "scroll_up", "Scroll up", show=False),
+        Binding("down", "scroll_down", "Scroll down", show=False),
+        Binding("left", "focus_left", "Focus left pane", show=False),
+        Binding("right", "focus_right", "Focus right pane", show=False),
     ]
 
     def __init__(self):
@@ -1154,9 +1158,9 @@ class CompareScreen(_BaseScreen):
     def compose_body(self):
         yield DataTable(id="compare-table")
         with Horizontal(id="compare-panes"):
-            with VerticalScroll(classes="compare-pane"):
+            with VerticalScroll(classes="compare-pane", id="compare-baseline-pane"):
                 yield Static("", id="compare-baseline")
-            with VerticalScroll(classes="compare-pane"):
+            with VerticalScroll(classes="compare-pane", id="compare-attacker-pane"):
                 yield Static("", id="compare-attacker")
         yield Static("", id="compare-diff")
         yield Input(placeholder="filter findings (method/template/profile/body)...", id="filter")
@@ -1170,8 +1174,32 @@ class CompareScreen(_BaseScreen):
         table.add_columns(
             "#", "Method", "Template", "Profile", "Base", "Atk", "Check", "Body",
         )
+        # Set border titles for panes
+        self.query_one("#compare-baseline-pane", VerticalScroll).border_title = "BASELINE (victim)"
+        self.query_one("#compare-attacker-pane", VerticalScroll).border_title = "ATTACKER (replay)"
+        self.query_one("#compare-diff", Static).border_title = "BODY COMPARISON"
         self.refresh_from_source(force=True)
         table.focus()
+
+    def action_scroll_up(self):
+        """Scroll the focused pane up."""
+        focused = self.focused
+        if focused and focused.id in ("compare-baseline-pane", "compare-attacker-pane", "compare-diff"):
+            focused.scroll_up()
+
+    def action_scroll_down(self):
+        """Scroll the focused pane down."""
+        focused = self.focused
+        if focused and focused.id in ("compare-baseline-pane", "compare-attacker-pane", "compare-diff"):
+            focused.scroll_down()
+
+    def action_focus_left(self):
+        """Focus the baseline pane."""
+        self.query_one("#compare-baseline-pane", VerticalScroll).focus()
+
+    def action_focus_right(self):
+        """Focus the attacker pane."""
+        self.query_one("#compare-attacker-pane", VerticalScroll).focus()
 
     @staticmethod
     def _file_signature(path):
@@ -1244,6 +1272,8 @@ class CompareScreen(_BaseScreen):
             all_findings = []
         self._all_findings = all_findings
         self._findings = self._matching(all_findings)
+        # Sort: unchecked (checked=False) first, then checked (checked=True)
+        self._findings.sort(key=lambda x: (bool(x.get("checked")), x.get("method", ""), x.get("template", "")))
         previous = self._selected_key()
         table = self.query_one("#compare-table", DataTable)
         table.clear()
@@ -1585,7 +1615,7 @@ HELP_TEXT = """\
   enter  Tampilkan / sembunyikan detail panel
   /  Filter
   t  Tag filter (all/MT/BULK)   m  Method filter
-  x  Buka pilihan status (TODO/VULN/SAFE/TESTED/SKIP);
+  x  Buka pilihan status (TODO/VULN/SAFE);
      \u2191/\u2193 pilih, enter simpan. Baris langsung regroup ke
      section status barunya.
   n  Edit notes            u  Toggle "only TODO" filter
@@ -1597,7 +1627,7 @@ HELP_TEXT = """\
      Tidak ada verdict otomatis; bandingkan HTTP code baseline vs attacker.
 
   Tabel dikelompokkan per status tracking (atas \u2192 bawah):
-  TODO, VULN, SAFE, TESTED, SKIP. Kolom terakhir \u201cNotes\u201d berisi
+  TODO, VULN, SAFE. Kolom terakhir \u201cNotes\u201d berisi
   catatan manual endpoint (edit dengan n). HTTP code baseline vs attacker
   tampil di screen Compare (key 5), bukan di tabel Endpoints.
 
@@ -1609,8 +1639,7 @@ HELP_TEXT = """\
      across sessions (persisted in BASE.status.csv).
 
 [bold]Status meaning[/]
-  TODO = belum diuji   TESTED = sudah diuji   VULN = rentan
-  SAFE = aman          SKIP = dilewati
+  TODO = belum diuji   VULN = rentan   SAFE = aman
 
 [bold]Coverage[/]
   \u2191/\u2193  Move seed            enter  Expand/collapse
@@ -1628,7 +1657,7 @@ HELP_TEXT = """\
   g  Buka Endpoints terfilter prefix path node terpilih (tampil di
      header Endpoints; esc membersihkan filter prefix).
   Hitungan per cabang = rollup subtree: endpoints (jumlah baris worklist),
-  todo/tested/vuln/safe/skip. Node dengan vuln>0 diberi aksen merah.
+  todo/vuln/safe. Node dengan vuln>0 diberi aksen merah.
 
 [bold]Compare (key 5)[/]
   Side-by-side baseline (victim capture) vs attacker (replay) untuk finding

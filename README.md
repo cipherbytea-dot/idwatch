@@ -263,11 +263,11 @@ python3 idwatch.py tui --out out/report --ids-file ids.txt
 `5` Compare (side-by-side baseline vs attacker untuk findings autorize), `?` Help.
 
 Header menampilkan `mode`, `seeds`, `events`, `groups`, `scope`, dan baris progress
-`todo=N vuln=N safe=N tested=N skip=N`. Footer global selalu menampilkan
+`todo=N vuln=N safe=N`. Footer global selalu menampilkan
 `i:seed o:scope a:profiles A:autorize 5:Compare`.
 
 Tabel Endpoints: `#`, `Method`, `Path`, `Loc`, `Seeds`, `Notes` — dikelompokkan per status
-tracking (`TODO → VULN → SAFE → TESTED → SKIP`) dengan header `── STATUS (N) ──`. Kolom
+tracking (`TODO → VULN → SAFE`) dengan header `── STATUS (N) ──`. Kolom
 `Notes` menampilkan catatan manual tiap endpoint (edit via `n`); HTTP code baseline vs
 attacker ditampilkan di screen Compare (`5`) agar tidak menduplikasi info. Di dalam tiap
 section, urutan method tetap (`DELETE → PUT → PATCH → POST → GET → HEAD → lainnya`).
@@ -290,7 +290,7 @@ section, urutan method tetap (`DELETE → PUT → PATCH → POST → GET → HEA
 | `/` | Filter teks (Endpoints / Events) |
 | `esc` | Tutup filter input, atau bersihkan filter prefix di Endpoints |
 | `t` / `m` | Cycle filter hint (`all/MT/BULK`) / method |
-| `x` | Buka picker status (`TODO/VULN/SAFE/TESTED/SKIP`): `↑`/`↓` pilih, `enter` simpan; baris langsung regroup ke section status barunya (tulis sidecar segera) |
+| `x` | Buka picker status (`TODO/VULN/SAFE`): `↑`/`↓` pilih, `enter` simpan; baris langsung regroup ke section status barunya (tulis sidecar segera) |
 | `n` | Edit notes baris terpilih (modal input) |
 | `u` | Toggle filter "hanya TODO" |
 | `c` / `C` | Copy `example_url` / `example_body` (Events: copy event; Coverage: copy semua endpoint seed) |
