@@ -266,10 +266,11 @@ Header menampilkan `mode`, `seeds`, `events`, `groups`, `scope`, dan baris progr
 `todo=N vuln=N safe=N tested=N skip=N`. Footer global selalu menampilkan
 `i:seed o:scope a:profiles A:autorize 5:Compare`.
 
-Tabel Endpoints: `#`, `Method`, `Path`, `Loc`, `Seeds`, `HTTP` — dikelompokkan per status
+Tabel Endpoints: `#`, `Method`, `Path`, `Loc`, `Seeds`, `Notes` — dikelompokkan per status
 tracking (`TODO → VULN → SAFE → TESTED → SKIP`) dengan header `── STATUS (N) ──`. Kolom
-`HTTP` adalah status code response baseline (victim). Di dalam tiap section, urutan method
-tetap (`DELETE → PUT → PATCH → POST → GET → HEAD → lainnya`).
+`Notes` menampilkan catatan manual tiap endpoint (edit via `n`); HTTP code baseline vs
+attacker ditampilkan di screen Compare (`5`) agar tidak menduplikasi info. Di dalam tiap
+section, urutan method tetap (`DELETE → PUT → PATCH → POST → GET → HEAD → lainnya`).
 
 | Key | Aksi |
 |-----|------|
@@ -297,8 +298,9 @@ tetap (`DELETE → PUT → PATCH → POST → GET → HEAD → lainnya`).
 | `g` | Di Sitemap: buka Endpoints terfilter prefix path node terpilih (tampil di header; `esc` clear) |
 
 Detail panel menampilkan `keys:` (nama param query untuk query, `body_keys` untuk body,
-`(path)` untuk path, gabungan untuk mixed), `http_status`, tracking `status` + `notes`, dan
-`hint:` untuk `mismatch-test` / `bulk` hanya saat berlaku. Tag `BOLA-candidate` tidak ditampilkan.
+`(path)` untuk path, gabungan untuk mixed), tracking `status` + `notes`, dan `hint:` untuk
+`mismatch-test` / `bulk` hanya saat berlaku. Tag `BOLA-candidate` tidak ditampilkan; HTTP
+code baseline vs attacker ada di screen Compare (`5`).
 
 **Screen Sitemap:** pohon `host → segmen path → template utuh → method` yang dibentuk hanya
 dari kandidat worklist. Tiap node menampilkan rollup `endpoints` + `todo/tested/vuln/safe/skip`;
