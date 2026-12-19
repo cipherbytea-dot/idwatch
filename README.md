@@ -12,25 +12,35 @@ berjalan saat dijalankan manual oleh user.
 
 ---
 
-## Quick Start (3 langkah)
+## Quick Start
 
+Dua cara menjalankan:
+
+### Opsi A: Manual (fleksibel)
 ```bash
-# 1. Load extension di Burp
-#    Burp > Extensions > Add > Java > pilih burp/IdMirror.jar
+# 1. Compile & load Burp extension (sekali saja)
+cd burp
+javac --release 17 -cp /path/to/montoya-api.jar IdMirror.java
+jar cf IdMirror.jar IdMirror*.class META-INF/services/burp.api.montoya.BurpExtension
+# Load IdMirror.jar di Burp Extender
 
-# 2. Jalankan idwatch (flag --id = seed tercepat, tanpa edit ids.txt)
+# 2. Jalankan idwatch
 python3 idwatch.py --scope https://target.com/api --id 1042 --out out/report --tui
 
 # 3. Browse via Burp Proxy → event masuk live di TUI
-#    Tekan q → report final: out/report.events.csv, out/report.csv,
-#    out/report.xlsx, out/report.sitemap.csv
-
-# Alternatif otomatis + resume per target:
-# ./script.sh start --scope https://target.com/api --out out/report
-# ./script.sh
+#    Tekan q → report final: out/report.events.csv, out/report.csv, out/report.xlsx
 ```
 
-> Workflow nyaman dengan penyimpanan sesi per target: lihat [Script Sesi Otomatis](#script-sesi-otomatis-scriptsh).
+### Opsi B: Otomatis via `script.sh` (direkomendasikan untuk hunting rutin)
+```bash
+# Sesi pertama
+./script.sh start --scope https://target.com/api
+
+# Sesi berikutnya (resume otomatis)
+./script.sh
+# atau target lain:
+./script.sh start --name target2 --scope https://target2.com/api
+```
 
 ---
 
@@ -497,14 +507,14 @@ Contoh:
 
 ## Build Burp Extension
 
-`burp/IdMirror.jar` sudah tersedia di repo. Untuk compile ulang, Anda perlu `montoya-api.jar`
-dari instalasi Burp Suite (tidak disertakan di repo):
+**`burp/IdMirror.jar` tidak disertakan di repo** — Anda harus compile sendiri dari `burp/IdMirror.java`.
+Butuh `montoya-api.jar` dari instalasi Burp Suite Anda:
 
 ```bash
 cd burp
-javac --release 17 -cp montoya-api.jar IdMirror.java
+javac --release 17 -cp /path/ke/montoya-api.jar IdMirror.java
 jar cf IdMirror.jar IdMirror*.class META-INF/services/burp.api.montoya.BurpExtension
-# Load IdMirror.jar di Burp Extender
+# Load IdMirror.jar di Burp Extender (tab Extensions → Installed → Add)
 ```
 
 **Non-blocking**: worker thread + timeout 2 detik + discard policy. Browsing **tidak pernah stall**.
@@ -537,7 +547,7 @@ jar cf IdMirror.jar IdMirror*.class META-INF/services/burp.api.montoya.BurpExten
 | `worklist belum ada` saat `Shift+A` | Worklist `BASE.csv` belum ditulis; jalankan `python3 idwatch.py export --out BASE` atau selesaikan sesi lalu buka viewer TUI |
 | `Findings ready` tidak muncul | Cek `findings.log` di folder target; pastikan `--profiles` berisi header yang sama dengan baseline request |
 | `autorize` skip semua endpoint | Baseline request tidak punya header yang cocok dengan profile (header profile tidak pernah diinjeksi) atau raw request archive `BASE.bodies` kosong |
-| `IdMirror.jar` tidak load | Pastikan Burp 2023.x+ (Montoya API); compile ulang dengan `--release 17` dan `montoya-api.jar` Burp Anda |
+| `IdMirror.jar` tidak load | Compile sendiri: `cd burp && javac --release 17 -cp /path/montoya-api.jar IdMirror.java && jar cf IdMirror.jar ...`. Pastikan Burp 2023.x+ (Montoya API) |
 | Tidak ada event | Cek scope aktif (`--scope` atau `BASE.scope.txt`) match target, seed ada di `--id`/`ids.txt`, Burp Proxy intercept ON |
 | Port 9000 bentrok | `IdMirror.java` hardcode `9000`; ubah `INGEST_URL` lalu recompile, atau bebaskan port 9000 |
 | Default deny saat startup | Isi minimal satu `--scope` atau `BASE.scope.txt`; kosongkan tidak diizinkan |
