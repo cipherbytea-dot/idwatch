@@ -1,9 +1,8 @@
 """Textual screens: Endpoints, Coverage, Events, Sitemap, Compare, Help."""
 import json
 import os
+import re
 
-from rich.console import Group as RichGroup
-from rich.syntax import Syntax
 from rich.text import Text
 from textual.app import ComposeResult
 from textual.binding import Binding
@@ -1054,19 +1053,59 @@ def _headers_block(headers):
     return "\n".join(f"{name}: {value}" for name, value in headers.items())
 
 
-def _body_widget(value, label="body"):
+_JSON_TOKEN_RE = re.compile(
+    r'(?P<string>"(?:\\.|[^"\\])*")'
+    r'|(?P<number>-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)'
+    r'|(?P<literal>\b(?:true|false|null)\b)'
+)
+
+
+def _json_highlight_text(pretty):
+    """Build selectable Text with lightweight JSON token colors."""
+    out = Text()
+    position = 0
+    for match in _JSON_TOKEN_RE.finditer(pretty):
+        if match.start() > position:
+            out.append(pretty[position:match.start()], style=TEXT)
+        token = match.group(0)
+        if match.group("string") is not None:
+            is_key = pretty[match.end():].lstrip().startswith(":")
+            out.append(token, style=ACCENT if is_key else "#9ece6a")
+        elif match.group("number") is not None:
+            out.append(token, style="#ff9e64")
+        else:
+            out.append(token, style="#bb9af7")
+        position = match.end()
+    if position < len(pretty):
+        out.append(pretty[position:], style=TEXT)
+    return out
+
+
+def _body_text(value, label="body"):
+    """Selectable body block (Text keeps Textual mouse selection working)."""
     pretty = _pretty_body_text(value)
     if not pretty:
         return Text(f"{label}: (empty)", style=DIMMED)
+    out = Text()
+    out.append(f"{label}:\n", style=DIMMED)
     if _is_json_body(value):
-        return RichGroup(
-            Text(f"{label}:", style=DIMMED),
-            Syntax(pretty, "json", theme="monokai", word_wrap=True),
-        )
-    return RichGroup(
-        Text(f"{label}:", style=DIMMED),
-        Text(pretty, style=TEXT),
-    )
+        out.append_text(_json_highlight_text(pretty))
+    else:
+        out.append(pretty, style=TEXT)
+    return out
+
+
+def _join_text_lines(parts):
+    """Join Text blocks into one selectable Text (newline-separated)."""
+    out = Text()
+    for index, part in enumerate(parts):
+        if index:
+            out.append("\n")
+        if isinstance(part, Text):
+            out.append_text(part)
+        else:
+            out.append(str(part))
+    return out
 
 
 def _compare_label(item):
@@ -1093,8 +1132,8 @@ class CompareScreen(_BaseScreen):
 
     SCREEN_LABEL = "Compare"
     LEGEND = [
-        ("1-5/?", "screens"), ("/", "filter"), ("j/k", "finding"),
-        ("c", "copy json"), ("q", "quit"),
+        ("1-5/?", "screens"), ("enter", "check"), ("j/k", "finding"),
+        ("/", "filter"), ("c", "json"), ("q", "quit"),
     ]
     BINDINGS = [
         Binding("slash", "open_filter", "Filter", show=False),
@@ -1128,18 +1167,26 @@ class CompareScreen(_BaseScreen):
     def on_mount(self):
         table = self.query_one("#compare-table", DataTable)
         table.cursor_type = "row"
-        table.add_columns("#", "Method", "Template", "Profile", "Base", "Atk", "Body")
+        table.add_columns(
+            "#", "Method", "Template", "Profile", "Base", "Atk", "Check", "Body",
+        )
         self.refresh_from_source(force=True)
         table.focus()
 
-    def _source_signature(self):
-        path = ""
+    @staticmethod
+    def _file_signature(path):
         try:
-            path = _source(self).get_findings_json_path()
             stat = os.stat(path)
             return (path, stat.st_mtime_ns, stat.st_size)
         except Exception:
             return (path, 0, 0)
+
+    def _source_signature(self):
+        source = _source(self)
+        return (
+            self._file_signature(source.get_findings_json_path()),
+            self._file_signature(source.get_findings_status_path()),
+        )
 
     def _matching(self, findings):
         if not self.filter_text:
@@ -1208,6 +1255,7 @@ class CompareScreen(_BaseScreen):
             )
             if key == previous:
                 restore_row = index
+            checked = bool(item.get("checked"))
             table.add_row(
                 str(index + 1),
                 Text(str(item.get("method", "") or ""), style=f"bold {ACCENT}"),
@@ -1215,6 +1263,10 @@ class CompareScreen(_BaseScreen):
                 Text(_fit(str(item.get("profile", "") or ""), 18), style=SEED_MATCH),
                 Text(str(item.get("baseline_http_status", "") if item.get("baseline_http_status") is not None else ""), style=TEXT),
                 Text(str(item.get("attacker_http_status", "") if item.get("attacker_http_status") is not None else ""), style=TEXT),
+                Text(
+                    "\u2713" if checked else "\u2610",
+                    style="#9ece6a" if checked else DIMMED,
+                ),
                 Text(_compare_label(item), style=TEXT),
                 height=1,
             )
@@ -1267,7 +1319,7 @@ class CompareScreen(_BaseScreen):
             ))
         parts.append(Text("Request headers:", style=DIMMED))
         parts.append(Text(_headers_block(headers), style=TEXT))
-        parts.append(_body_widget(req_body, "Request body"))
+        parts.append(_body_text(req_body, "Request body"))
         parts.append(Text(
             f"Response body (Content-Type: {ctype or '-'}"
             + ("; truncated" if truncated else "") + "):",
@@ -1276,11 +1328,11 @@ class CompareScreen(_BaseScreen):
         if resp_body is None:
             parts.append(Text("(capture tidak tersedia)", style=DIMMED))
         else:
-            parts.append(_body_widget(resp_body, "body"))
+            parts.append(_body_text(resp_body, "body"))
         error = item.get("error") or ""
         if error:
             parts.append(Text(f"ERROR: {error}", style="bold #f7768e"))
-        return RichGroup(*parts)
+        return _join_text_lines(parts)
 
     def _diff_text(self, item):
         comparison = item.get("body_comparison") or {}
@@ -1317,7 +1369,7 @@ class CompareScreen(_BaseScreen):
                 kind = str(entry.get("kind", ""))
                 color = colors.get(kind, TEXT)
                 parts.append(Text(json.dumps(entry, ensure_ascii=False), style=color))
-        return RichGroup(*parts)
+        return _join_text_lines(parts)
 
     def _show_selected(self):
         item = self._selected_finding()
@@ -1339,6 +1391,27 @@ class CompareScreen(_BaseScreen):
 
     def on_data_table_row_highlighted(self, event: DataTable.RowHighlighted):
         self._show_selected()
+
+    def on_data_table_row_selected(self, event: DataTable.RowSelected):
+        if event.data_table.id != "compare-table":
+            return
+        self.action_toggle_checked()
+
+    def action_toggle_checked(self):
+        item = self._selected_finding()
+        if item is None:
+            return
+        new_value = not bool(item.get("checked"))
+        try:
+            _source(self).set_finding_checked(item, new_value)
+        except Exception as exc:
+            self.notify(f"gagal simpan check: {exc}", severity="error")
+            return
+        self.refresh_from_source(force=True)
+        if new_value:
+            self.notify("\u2713 ditandai sudah diuji ulang")
+        else:
+            self.notify("tanda centang dihapus")
 
     def action_open_filter(self):
         box = self.query_one("#filter", Input)
@@ -1479,7 +1552,8 @@ HELP_TEXT = """\
   3  Events screen           4  Sitemap screen
   5  Compare screen (side-by-side baseline vs attacker bodies)
   ?  This help              q  Quit (writes report)
-  ctrl+c  Force quit        r  Refresh data
+  ctrl+c  Copy teks terpilih (jika ada); tanpa seleksi = force quit
+  r  Refresh data
   i  Tambah seed (modal)    o  Kelola scope (overlay)
   a  Kelola attacker profiles (modal, kredensial untuk autorize)
   A  Jalankan autorize background (hanya di screen Endpoints)
@@ -1523,8 +1597,9 @@ HELP_TEXT = """\
      Tidak ada verdict otomatis; bandingkan HTTP code baseline vs attacker.
 
   Tabel dikelompokkan per status tracking (atas \u2192 bawah):
-  TODO, VULN, SAFE, TESTED, SKIP. Kolom terakhir \u201cHTTP\u201d menunjukkan
-  status code response baseline (victim), bukan status tracking.
+  TODO, VULN, SAFE, TESTED, SKIP. Kolom terakhir \u201cNotes\u201d berisi
+  catatan manual endpoint (edit dengan n). HTTP code baseline vs attacker
+  tampil di screen Compare (key 5), bukan di tabel Endpoints.
 
 [bold]Workflow[/]
   1. Test the candidate manually in Burp Repeater (tool stays passive).
@@ -1558,8 +1633,14 @@ HELP_TEXT = """\
 [bold]Compare (key 5)[/]
   Side-by-side baseline (victim capture) vs attacker (replay) untuk finding
   autorize: request headers/body, response body, dan body comparison JSON.
-  \u2191/\u2193 atau j/k  pilih finding      / atau f  filter findings
-  c  Copy finding JSON            esc  tutup filter
+  \u2191/\u2193 atau j/k  pilih finding      enter  Toggle centang (\u2713/\u2610)
+  / atau f  filter findings               c  Copy finding JSON
+  esc  tutup filter
+  Kolom Check: \u2713 = sudah diuji ulang, \u2610 = belum. Status centang
+  otomatis tersimpan ke <folder target>/findings.status.csv dan ter-load
+  kembali saat sesi berikutnya.
+  Seleksi teks: drag mouse di panel baseline/attacker/diff, lalu ctrl+c
+  untuk copy teks terpilih ke clipboard.
   Kolom Body: same/different/attacker-empty/baseline-empty/json-diff/
   text-diff/unavailable/ERROR. Tidak ada verdict otomatis.
 

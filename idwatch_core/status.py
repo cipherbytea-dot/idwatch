@@ -7,6 +7,7 @@ export/regeneration and on every TUI load (live & viewer).
 import csv
 import os
 
+from .grouping import normalize_template
 from .utils import now_iso
 
 # Canonical display/cycle order: TODO (top) -> VULN -> SAFE -> TESTED -> SKIP (bottom).
@@ -116,3 +117,95 @@ class StatusStore:
             else:
                 group.status = "TODO"
                 group.notes = ""
+
+
+FINDINGS_STATUS_FIELDS = ["group_key", "checked", "updated_at"]
+
+
+def keys_of(value):
+    """Parse stored key lists (CSV `a;b`, JSON list, tuple) into sorted tuple."""
+    if value is None:
+        return ()
+    if isinstance(value, (list, tuple, set)):
+        parts = [str(item).strip() for item in value]
+    else:
+        parts = [part.strip() for part in str(value).split(";")]
+    return tuple(sorted(part for part in parts if part))
+
+
+def finding_key_of(finding):
+    """Stable key shared with worklist grouping: METHOD|template|body|query."""
+    return key_string((
+        str(finding.get("method") or "").upper(),
+        normalize_template(str(finding.get("template") or "")),
+        keys_of(finding.get("body_keys")),
+        keys_of(finding.get("query_keys")),
+    ))
+
+
+def _parse_checked(value):
+    if isinstance(value, bool):
+        return value
+    return str(value or "").strip().lower() in {
+        "1", "true", "yes", "y", "checked", "\u2713",
+    }
+
+
+class FindingsStatusStore:
+    """Read/write findings.status.csv (Compare screen checked marks)."""
+
+    def __init__(self, path):
+        self.path = path
+        self.entries = {}
+        self.load()
+
+    def load(self):
+        entries = {}
+        if not self.path or not os.path.exists(self.path):
+            self.entries = entries
+            return
+        try:
+            with open(self.path, "r", newline="", encoding="utf-8") as fh:
+                for row in csv.DictReader(fh):
+                    key = (row.get("group_key") or "").strip()
+                    if not key:
+                        continue
+                    entries[key] = {
+                        "checked": _parse_checked(row.get("checked")),
+                        "updated_at": row.get("updated_at") or "",
+                    }
+        except (OSError, csv.Error, UnicodeDecodeError):
+            entries = {}
+        self.entries = entries
+
+    def save(self):
+        parent = os.path.dirname(os.path.abspath(self.path))
+        try:
+            os.makedirs(parent, exist_ok=True)
+            tmp = self.path + ".tmp"
+            with open(tmp, "w", newline="", encoding="utf-8") as fh:
+                writer = csv.DictWriter(fh, fieldnames=FINDINGS_STATUS_FIELDS)
+                writer.writeheader()
+                for key in sorted(self.entries):
+                    entry = self.entries[key]
+                    writer.writerow({
+                        "group_key": key,
+                        "checked": "true" if entry["checked"] else "false",
+                        "updated_at": entry["updated_at"],
+                    })
+            os.replace(tmp, self.path)
+        except OSError:
+            pass
+
+    def is_checked(self, key):
+        entry = self.entries.get(key)
+        return bool(entry and entry["checked"])
+
+    def set_checked(self, key, checked):
+        entry = self.entries.setdefault(
+            key, {"checked": False, "updated_at": ""}
+        )
+        entry["checked"] = bool(checked)
+        entry["updated_at"] = now_iso()
+        self.save()
+        return entry

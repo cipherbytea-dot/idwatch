@@ -302,7 +302,7 @@ class IdWatchApp(App):
         Binding("A", "manage_profiles", "Profiles", show=False),
         Binding("shift+a", "manage_profiles", "Profiles", show=False),
         Binding("q", "quit_app", "Quit"),
-        Binding("ctrl+c", "quit_app", "Quit", priority=True),
+        Binding("ctrl+c", "copy_or_quit", "Quit / Copy selection", priority=True),
     ]
 
     def __init__(self, source):
@@ -536,6 +536,19 @@ class IdWatchApp(App):
             self.call_after_refresh(apply_prefix)
         except Exception:
             apply_prefix()
+
+    def action_copy_or_quit(self):
+        """Ctrl+C copies selected text when present, otherwise quits."""
+        selected = None
+        try:
+            selected = self.screen.get_selected_text()
+        except Exception:
+            selected = None
+        if selected:
+            self.copy_to_clipboard(selected)
+            self.notify("teks terpilih dicopy")
+            return
+        self.action_quit_app()
 
     def action_quit_app(self):
         self.exit()

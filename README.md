@@ -275,9 +275,10 @@ section, urutan method tetap (`DELETE → PUT → PATCH → POST → GET → HEA
 | Key | Aksi |
 |-----|------|
 | `1` `2` `3` `4` `5` `?` | Pindah screen Endpoints / Coverage / Events / Sitemap / Compare / Help |
-| `q` / `ctrl+c` | Quit — report final (merge status) ditulis saat exit |
+| `q` / `ctrl+c` | Quit — report final (merge status) ditulis saat exit. Di Compare, `ctrl+c` menyalin teks yang diseleksi mouse dulu; tanpa seleksi tetap quit |
 | `5` | Screen Compare: daftar findings autorize; kiri baseline (victim capture), kanan attacker (replay), bawah perbandingan body JSON |
 | `j` `k` / `↑` `↓` | Di Compare: pindah finding; `/` atau `f` filter (method/template/profile/url/hasil compare/isi body) |
+| `enter` | Di Compare: toggle centang `✓`/`☐` (sudah diuji ulang) pada finding terpilih; langsung tersimpan ke `findings.status.csv` |
 | `c` | Di Compare: copy JSON finding terpilih |
 | `r` | Refresh data |
 | `i` | Modal tambah seed: nilai polos atau `label=nilai`; dedup; append ke ids-file; berlaku mulai traffic berikutnya |
@@ -329,16 +330,20 @@ tidak dihapus, dan report saat exit tetap memuat seluruh worklist.
 - Saat startup live, scope aktif = union(`--scope` + isi `BASE.scope.txt`). Jika keduanya
   kosong, tool menolak jalan.
 - Penulisan runtime hanya untuk data user: `BASE.status.csv` (status/notes), ids-file (`i`),
-  `BASE.scope.txt` (`o`), dan `profiles.yaml` target (`a`). Report CSV/XLSX/sitemap ditulis
-  saat shutdown atau `export`.
+  `BASE.scope.txt` (`o`), `profiles.yaml` target (`a`), dan `findings.status.csv`
+  (centang Compare via `enter`). Report CSV/XLSX/sitemap ditulis saat shutdown atau `export`.
 
 **Screen Compare (key `5`):** membaca `<folder target>/findings.json` hasil autorize dan
 menampilkan split view **baseline (victim capture) | attacker (replay)** per finding:
 HTTP code, header/body request, response body (JSON di-highlight), header yang diganti, dan
 panel **Body comparison** (format JSON, status `same` / `json-diff` / `text-diff` /
 `attacker-empty` / `baseline-empty` / `unavailable` / `ERROR`). Diff entry diberi warna:
-added=hijau, removed=merah, changed=kuning. `j`/`k` atau `↑`/`↓` pindah finding, `/` atau `f`
-filter, `c` copy JSON finding. Tidak ada verdict otomatis; user memutuskan VULN/SAFE.
+added=hijau, removed=merah, changed=kuning. Tabel punya kolom **Check** (`✓` = sudah diuji
+ulang, `☐` = belum); tekan `enter` untuk toggle, nilainya langsung ditulis ke
+`findings.status.csv` dan otomatis di-load kembali saat sesi dibuka lagi. `j`/`k` atau
+`↑`/`↓` pindah finding, `/` atau `f` filter, `c` copy JSON finding. Untuk menyalin teks
+tertentu, drag mouse di panel baseline/attacker/diff lalu tekan `ctrl+c`. Tidak ada verdict
+otomatis; user memutuskan VULN/SAFE.
 
 **Attacker profiles (autorize):** tekan `a` (di Endpoints; `A` di screen lain) untuk menyimpan kredensial
 attacker ke `<folder target>/profiles.yaml` (default: `profiles.yaml` di folder `--out`;
@@ -489,6 +494,7 @@ template. Tanpa label → placeholder `{id}`.
 | `BASE.scope.txt` | Daftar scope persisten (satu per baris) dari edit TUI; `--scope` CLI tidak ditulis ke file ini |
 | `profiles.yaml` | Kredensial attacker per target dari modal TUI `a` (format `profiles: [{name, headers}]`); dibaca autorize |
 | `findings.html` / `.csv` / `.json` / `.log` | Output `autorize` per target dari `Shift+A` di Endpoints: HTTP code baseline vs attacker + request/response body baseline vs attacker + `body_comparison` JSON; tanpa verdict otomatis |
+| `findings.status.csv` | Sidecar centang Compare: `group_key, checked, updated_at`; ditulis segera saat toggle `enter` dan otomatis di-load saat Compare dibuka |
 | `BASE.bodies/<scope>.txt` | Arsip full raw HTTP request (request line + headers + body) plus section `--- RESPONSE ---` berisi `Content-Type` dan response body untuk event yang lolos semua filter (scope, seed, `resp_len >= 700`, source/path); satu entry dipisah `---`; nama file dari segmen terakhir path scope (mis. `https://vercel.com/api/v1` → `v1.txt`, `vercel.com` → `vercel_com.txt`) |
 
 Worklist dedup: varian trailing/duplicate slash, urutan param query, case method, dan seed

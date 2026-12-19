@@ -5,11 +5,15 @@ Traffic/report files are never written from here. Permitted runtime writes:
 - seed additions to the configured ids-file (TUI key i)
 - scope list persistence to BASE.scope.txt (TUI key o)
 """
+import csv
 import json
 import os
 from collections import deque
 
-from ..status import group_key_of, key_string
+from ..grouping import normalize_template
+from ..status import (
+    FindingsStatusStore, finding_key_of, group_key_of, key_string, keys_of,
+)
 
 LIVE = "live"
 VIEWER = "viewer"
@@ -37,6 +41,9 @@ class TUIDataSource:
         self.matched_count = 0
         if self.status_store is not None:
             self.status_store.merge_into_groups(state.groups.values())
+        self.findings_status_store = FindingsStatusStore(
+            self.get_findings_status_path()
+        )
 
     # --- ingest thread side (in-memory only) -------------------------------
 
@@ -207,8 +214,34 @@ class TUIDataSource:
         """JSON findings consumed by the Compare screen (key 5)."""
         return self._target_sibling("findings.json")
 
+    def get_findings_status_path(self):
+        """Sidecar for Compare-screen checked marks (findings.status.csv)."""
+        return self._target_sibling("findings.status.csv")
+
+    def _worklist_key_meta(self):
+        """Map worklist row identity to (body_keys, query_keys) for old findings."""
+        meta = {}
+        if not os.path.exists(self.worklist_path):
+            return meta
+        try:
+            with open(self.worklist_path, "r", newline="", encoding="utf-8") as fh:
+                for row in csv.DictReader(fh):
+                    method = str(row.get("method") or "").upper()
+                    template = normalize_template(str(row.get("template") or ""))
+                    url = str(row.get("example_url") or "")
+                    keys = (
+                        keys_of(row.get("body_keys")),
+                        keys_of(row.get("query_keys")),
+                    )
+                    if url:
+                        meta[(method, template, url)] = keys
+                    meta.setdefault((method, template), keys)
+        except (OSError, csv.Error, UnicodeDecodeError):
+            return {}
+        return meta
+
     def load_findings(self):
-        """Read findings.json written by autorize; return [] when absent."""
+        """Read findings.json + merge persisted checked marks from sidecar."""
         path = self.get_findings_json_path()
         if not os.path.exists(path):
             return []
@@ -220,7 +253,38 @@ class TUIDataSource:
         findings = data.get("findings") if isinstance(data, dict) else None
         if not isinstance(findings, list):
             return []
-        return [item for item in findings if isinstance(item, dict)]
+        self.findings_status_store.load()
+        worklist_meta = None
+        loaded = []
+        for raw in findings:
+            if not isinstance(raw, dict):
+                continue
+            item = dict(raw)
+            if "body_keys" not in item or "query_keys" not in item:
+                if worklist_meta is None:
+                    worklist_meta = self._worklist_key_meta()
+                method = str(item.get("method") or "").upper()
+                template = normalize_template(str(item.get("template") or ""))
+                url = str(item.get("url") or "")
+                keys = worklist_meta.get((method, template, url))
+                if keys is None:
+                    keys = worklist_meta.get((method, template), ((), ()))
+                if "body_keys" not in item:
+                    item["body_keys"] = list(keys[0])
+                if "query_keys" not in item:
+                    item["query_keys"] = list(keys[1])
+            key = finding_key_of(item)
+            item["checked"] = self.findings_status_store.is_checked(key)
+            loaded.append(item)
+        return loaded
+
+    def set_finding_checked(self, finding, checked):
+        """Persist Compare-screen checked mark immediately to sidecar."""
+        self.findings_status_store.load()
+        key = finding_key_of(finding)
+        entry = self.findings_status_store.set_checked(key, checked)
+        finding["checked"] = entry["checked"]
+        return entry
 
     def get_autorize_log_path(self):
         """Stdout/stderr capture path for background autorize runs."""
