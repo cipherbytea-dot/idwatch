@@ -1,0 +1,355 @@
+"""Unit tests for autorize: conditional header replacement, status codes,
+retry/error handling, and CLI output without automatic verdicts."""
+import csv
+import json
+import os
+import sys
+import tempfile
+import threading
+import time
+import unittest
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from unittest import mock
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+from autorize import autorize as cli
+from autorize.diff import code_pair, normalize_status
+from autorize.replay import (
+    build_attacker_headers, candidate_raw_requests, iter_raw_requests,
+    load_profiles, make_finding, parse_raw_request, plan_jobs,
+    send_request,
+)
+
+
+class TestDiff(unittest.TestCase):
+    def test_normalize_status(self):
+        self.assertEqual(normalize_status(" 200 "), 200)
+        self.assertEqual(normalize_status(403), 403)
+        self.assertIsNone(normalize_status(None))
+        self.assertIsNone(normalize_status(""))
+        self.assertEqual(normalize_status("oops"), "oops")
+
+    def test_code_pair_only_raw_codes_no_verdict(self):
+        pair = code_pair("200", "403")
+        self.assertEqual(pair, {
+            "baseline_http_status": 200,
+            "attacker_http_status": 403,
+        })
+        self.assertEqual(set(pair.keys()),
+                         {"baseline_http_status", "attacker_http_status"})
+        # Code pair never invents verdict/severity/reason fields.
+        for forbidden in ("verdict", "reason", "severity", "status"):
+            self.assertNotIn(forbidden, pair)
+
+
+class TestParseRawRequest(unittest.TestCase):
+    def test_crlf_headers_and_body(self):
+        raw = parse_raw_request(
+            "POST /api/orders?teamId=1 HTTP/1.1\r\n"
+            "Host: target.test\r\n"
+            "Cookie: session=victim\r\n"
+            "Content-Type: application/json\r\n"
+            "\r\n"
+            "{\"user_id\":1042}"
+        )
+        self.assertEqual(raw["method"], "POST")
+        self.assertEqual(raw["target"], "/api/orders?teamId=1")
+        self.assertEqual(raw["headers"], [
+            ("Host", "target.test"),
+            ("Cookie", "session=victim"),
+            ("Content-Type", "application/json"),
+        ])
+        self.assertEqual(raw["body"], "{\"user_id\":1042}")
+
+    def test_absolute_target_and_malformed(self):
+        raw = parse_raw_request(
+            "GET https://target.test/a/b?x=1 HTTP/1.1\nHost: target.test\n"
+        )
+        self.assertEqual(raw["target"], "/a/b?x=1")
+        self.assertIsNone(parse_raw_request(""))
+        self.assertIsNone(parse_raw_request("garbage"))
+
+
+class TestConditionalHeaders(unittest.TestCase):
+    def test_replace_only_intersection_case_insensitive(self):
+        baseline = [
+            ("Host", "target.test"),
+            ("cookie", "victim=1"),
+            ("X-CSRF-Token", "victim-csrf"),
+            ("User-Agent", "victim-ua"),
+        ]
+        profile = {
+            "Cookie": "attacker=2",
+            "X-CSRF-Token": "attacker-csrf",
+            "X-Extra": "must-not-inject",
+        }
+        headers, replaced = build_attacker_headers(baseline, profile)
+        self.assertEqual(replaced, 2)
+        result = dict(headers)
+        self.assertEqual(result["cookie"], "attacker=2")
+        self.assertEqual(result["X-CSRF-Token"], "attacker-csrf")
+        self.assertEqual(result["Host"], "target.test")
+        self.assertEqual(result["User-Agent"], "victim-ua")
+        self.assertNotIn("X-Extra", result)
+        names = [name.lower() for name, _ in headers]
+        self.assertNotIn("x-extra", names)
+
+    def test_profile_header_absent_from_baseline_never_injected(self):
+        baseline = [("Host", "target.test"), ("Cookie", "victim=1")]
+        profile = {"Cookie": "attacker=2", "X-CSRF-Token": "attacker-csrf"}
+        headers, replaced = build_attacker_headers(baseline, profile)
+        self.assertEqual(replaced, 1)
+        self.assertNotIn("X-CSRF-Token", dict(headers))
+
+    def test_no_overlap_returns_zero(self):
+        baseline = [("Host", "target.test"), ("Cookie", "victim=1")]
+        profile = {"Authorization": "Bearer attacker"}
+        headers, replaced = build_attacker_headers(baseline, profile)
+        self.assertEqual(replaced, 0)
+        self.assertEqual(headers, baseline)
+
+
+class TestPlanJobs(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.dir = Path(self.tmp.name)
+        self.raws = [
+            parse_raw_request(
+                "GET /api/only-cookie?teamId=t1 HTTP/1.1\n"
+                "Host: target.test\nCookie: victim=1\n"
+            ),
+            parse_raw_request(
+                "GET /api/both?teamId=t1 HTTP/1.1\n"
+                "Host: target.test\nCookie: victim=1\n"
+                "X-CSRF-Token: victim-csrf\n"
+            ),
+            parse_raw_request(
+                "GET /api/no-match HTTP/1.1\nHost: target.test\nX-Other: 1\n"
+            ),
+        ]
+        self.rows = [
+            {"method": "GET", "template": "/api/only-cookie",
+             "matched_seed": "t1",
+             "example_url": "http://target.test/api/only-cookie?teamId=t1",
+             "http_status": "200"},
+            {"method": "GET", "template": "/api/both", "matched_seed": "t1",
+             "example_url": "http://target.test/api/both?teamId=t1",
+             "http_status": "404"},
+            {"method": "GET", "template": "/api/no-match",
+             "matched_seed": "t1",
+             "example_url": "http://target.test/api/no-match",
+             "http_status": "200"},
+        ]
+        self.profiles = [
+            {"name": "cookie_only", "headers": {"Cookie": "attacker=2"}},
+            {"name": "full", "headers": {
+                "Cookie": "attacker=2", "X-CSRF-Token": "attacker-csrf",
+                "X-Extra": "never",
+            }},
+        ]
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_jobs_skip_missing_overlap_and_keep_codes(self):
+        jobs, skipped = plan_jobs(self.rows, self.raws, self.profiles)
+        self.assertEqual(skipped["no_header_overlap"], 2)
+        self.assertEqual(skipped["no_raw_request"], 0)
+        # no-match endpoint skipped for both profiles; 2 endpoints x 2 profiles
+        self.assertEqual(len(jobs), 4)
+        self.assertFalse(any(j["template"] == "/api/no-match" for j in jobs))
+        cookie_both = [
+            j for j in jobs
+            if j["profile"] == "cookie_only" and j["template"] == "/api/both"
+        ][0]
+        self.assertEqual(cookie_both["replaced_headers"], 1)
+        headers = dict(cookie_both["headers"])
+        self.assertEqual(headers["Cookie"], "attacker=2")
+        # Baseline header absent from profile remains victim value.
+        self.assertEqual(headers["X-CSRF-Token"], "victim-csrf")
+
+    def test_full_profile_overlap_and_no_extra_injection(self):
+        jobs, _ = plan_jobs(self.rows, self.raws, self.profiles)
+        full_only_cookie = [
+            j for j in jobs
+            if j["profile"] == "full" and j["template"] == "/api/only-cookie"
+        ][0]
+        self.assertEqual(full_only_cookie["replaced_headers"], 1)
+        names = [n.lower() for n, _ in full_only_cookie["headers"]]
+        self.assertNotIn("x-extra", names)
+        self.assertNotIn("x-csrf-token", names)
+
+    def test_template_fallback_and_make_finding(self):
+        row = {
+            "method": "GET", "template": "/api/only-cookie",
+            "matched_seed": "t1",
+            "example_url": "http://other.test/does-not-match",
+            "http_status": "200",
+        }
+        raws = candidate_raw_requests(row, self.raws)
+        self.assertEqual(len(raws), 1)
+        job, _ = plan_jobs([row], self.raws, self.profiles[:1])
+        finding = make_finding(job[0], 204, None)
+        self.assertEqual(finding["baseline_http_status"], 200)
+        self.assertEqual(finding["attacker_http_status"], 204)
+        self.assertEqual(finding["error"], "")
+        self.assertNotIn("verdict", finding)
+
+    def test_iter_raw_requests_archive_separator(self):
+        bodies = self.dir / "report.bodies"
+        bodies.mkdir()
+        (bodies / "v1.txt").write_text(
+            "GET /a HTTP/1.1\nHost: t.test\nCookie: v\n---\n"
+            "GET /b HTTP/1.1\nHost: t.test\n---\n",
+            encoding="utf-8",
+        )
+        raws = list(iter_raw_requests(str(bodies)))
+        self.assertEqual([r["target"] for r in raws], ["/a", "/b"])
+
+    def test_load_profiles_yaml(self):
+        path = self.dir / "profiles.yaml"
+        path.write_text(
+            "profiles:\n"
+            "  - name: attacker\n"
+            "    headers:\n"
+            "      Cookie: a=1\n"
+            "      X-CSRF-Token: tok\n",
+            encoding="utf-8",
+        )
+        profiles = load_profiles(str(path))
+        self.assertEqual(profiles, [{
+            "name": "attacker",
+            "headers": {"Cookie": "a=1", "X-CSRF-Token": "tok"},
+        }])
+
+
+class TestReplayHTTP(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.seen = []
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_GET(self):
+                cls.seen.append((self.path, {
+                    k.lower(): v for k, v in self.headers.items()
+                }))
+                body = b"ok"
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *args):
+                pass
+
+        cls.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        cls.port = cls.server.server_address[1]
+        threading.Thread(
+            target=cls.server.serve_forever, daemon=True
+        ).start()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.server.shutdown()
+        cls.server.server_close()
+
+    def test_send_request_conditional_headers(self):
+        host = f"127.0.0.1:{self.port}"
+        raw = parse_raw_request(
+            f"GET /check HTTP/1.1\nHost: {host}\nCookie: victim=1\n"
+            "User-Agent: ua\n"
+        )
+        headers, _ = build_attacker_headers(
+            raw["headers"], {"Cookie": "attacker=2", "X-Extra": "no"}
+        )
+        status, error = send_request(
+            raw, headers, f"http://{host}/check", timeout=3,
+        )
+        self.assertEqual(status, 200)
+        self.assertIsNone(error)
+        path, seen_headers = self.seen[-1]
+        self.assertEqual(path, "/check")
+        self.assertEqual(seen_headers["cookie"], "attacker=2")
+        self.assertEqual(seen_headers["user-agent"], "ua")
+        self.assertNotIn("x-extra", seen_headers)
+
+    def test_connection_error_reports_error_not_status(self):
+        raw = parse_raw_request(
+            "GET /check HTTP/1.1\nHost: 127.0.0.1:1\nCookie: victim=1\n"
+        )
+        status, error = send_request(
+            raw, raw["headers"], "http://127.0.0.1:1/check", timeout=1,
+        )
+        self.assertIsNone(status)
+        self.assertTrue(error)
+
+
+class TestRetryAndOutputs(unittest.TestCase):
+    def test_send_with_retry_retries_then_records_error(self):
+        job = {
+            "method": "GET", "template": "/api/x", "seed": "1",
+            "profile": "attacker", "url": "http://t.test/api/x",
+            "baseline_http_status": 200, "raw": {}, "headers": [],
+            "replaced_headers": 1,
+        }
+        calls = []
+
+        def fake_send(*args, **kwargs):
+            calls.append(1)
+            return None, "TimeoutError: timed out"
+
+        limiter = cli.RateLimiter(0)
+        with mock.patch.object(cli, "send_request", side_effect=fake_send):
+            finding = cli._send_with_retry(job, limiter, 1.0, retries=2)
+        self.assertEqual(len(calls), 3)
+        self.assertIsNone(finding["attacker_http_status"])
+        self.assertEqual(finding["error"], "TimeoutError: timed out")
+        self.assertNotIn("verdict", finding)
+
+    def test_retry_succeeds_after_error(self):
+        job = {
+            "method": "GET", "template": "/api/x", "seed": "1",
+            "profile": "attacker", "url": "http://t.test/api/x",
+            "baseline_http_status": 200, "raw": {}, "headers": [],
+            "replaced_headers": 1,
+        }
+        responses = [(None, "ConnectionError: down"), (403, None)]
+
+        with mock.patch.object(cli, "send_request", side_effect=responses):
+            finding = cli._send_with_retry(job, cli.RateLimiter(0), 1.0, 1)
+        self.assertEqual(finding["attacker_http_status"], 403)
+        self.assertEqual(finding["error"], "")
+
+    def test_write_outputs_codes_only_and_html_escape(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = os.path.join(tmp, "findings")
+            findings = [{
+                "method": "GET", "template": "/api/<script>",
+                "seed": "1", "profile": "attacker",
+                "url": "http://t.test/api/1",
+                "baseline_http_status": 200,
+                "attacker_http_status": 403,
+                "replaced_headers": 1, "error": "",
+            }]
+            csv_path, json_path, html_path = cli._write_outputs(
+                base, findings, {"note": "codes only"}
+            )
+            with open(csv_path, newline="", encoding="utf-8") as fh:
+                rows = list(csv.DictReader(fh))
+            self.assertEqual(len(rows), 1)
+            self.assertEqual(rows[0]["baseline_http_status"], "200")
+            self.assertEqual(rows[0]["attacker_http_status"], "403")
+            with open(json_path, encoding="utf-8") as fh:
+                data = json.load(fh)
+            self.assertNotIn("verdict", data["findings"][0])
+            with open(html_path, encoding="utf-8") as fh:
+                html = fh.read()
+            self.assertIn("&lt;script&gt;", html)
+            self.assertNotIn("<script>", html)
+            self.assertIn("Tidak ada verdict otomatis", html)
+
+
+if __name__ == "__main__":
+    unittest.main()

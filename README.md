@@ -2,7 +2,9 @@
 
 **Passive BOLA discovery dari traffic HTTP yang di-mirror dari Burp Suite.**
 
-Tidak pernah mengirim request ke target. Tidak pernah eksploitasi. Hanya observasi + pencocokan seed.
+`idwatch` core tidak pernah mengirim request ke target. Tidak pernah eksploitasi. Hanya
+observasi + pencocokan seed. Verifikasi aktif ada di tool terpisah `autorize/` dan hanya
+berjalan saat dijalankan manual oleh user.
 
 ![Python](https://img.shields.io/badge/Python-3.11%2B-blue)
 ![Java](https://img.shields.io/badge/Java-17%2B-orange)
@@ -343,6 +345,79 @@ menampilkan pesan `pip install pyyaml` tanpa menghentikan TUI.
 
 ---
 
+## autorize (Active Verification Terpisah)
+
+`autorize/` adalah tool CLI aktif terpisah dari `idwatch`. `idwatch` tetap pasif; `autorize`
+membaca worklist + arsip raw request dari `idwatch`, mengganti kredensial attacker per request
+sesuai `profiles.yaml`, lalu mengirim replay aktif ke target. Semua keputusan VULN/SAFE manual:
+output hanya mencatat HTTP code baseline vs attacker, tanpa verdict otomatis.
+
+### Alur via TUI
+1. Selesaikan capture di `idwatch` sampai worklist tersedia (`BASE.csv`).
+2. Tekan `a` untuk membuka modal Attacker Profiles dan isi `profiles.yaml` target.
+   `Key` = nama header persis Burp (`Cookie`, `Authorization`, `X-CSRF-Token`, ...), `Value` =
+   nilai mentah. Key duplikat ditimpa.
+3. Di screen Endpoints tekan `Shift+A`. TUI menjalankan background:
+   `python -m autorize.autorize --worklist <BASE.csv> --profiles <profiles.yaml> --out <folder target>/findings`.
+4. Notifikasi menampilkan `Autorize started (log: ...)` lalu
+   `Findings ready: <folder target>/findings.html`.
+
+### Alur CLI
+```bash
+python3 autorize/autorize.py \
+  --worklist out/vercel/report.csv \
+  --profiles out/vercel/profiles.yaml \
+  --out out/vercel/findings \
+  --profile attacker_user_b \
+  --rate 5 \
+  --timeout 15 \
+  --retries 1
+```
+Atau via module: `python3 -m autorize.autorize --worklist ...`.
+
+| Flag | Deskripsi |
+|------|-----------|
+| `--worklist PATH` | Wajib. Worklist `BASE.csv` hasil idwatch |
+| `--profiles PATH` | `profiles.yaml` attacker (default: `profiles.yaml` di folder worklist) |
+| `--bodies-dir PATH` | Folder arsip raw request (default: `BASE.bodies` di sebelah worklist) |
+| `--out BASE` | Base output `findings` (default: `findings` di folder worklist); menulis `BASE.html`, `BASE.csv`, `BASE.json` |
+| `--profile NAME` | Filter satu nama profile (default: semua profile) |
+| `--rate N` | Batas request/detik (default: 5; `<= 0` tanpa batas) |
+| `--timeout DETIK` | Timeout per request (default: 15) |
+| `--retries N` | Retry untuk error koneksi/timeout (default: 1) |
+| `--workers N` | Jumlah worker paralel (default: 4) |
+
+### Aturan kredensial kondisional per request
+- Hanya header yang ada di **baseline request** DAN ada di **profile** yang nilainya diganti.
+- Header profile yang tidak ada di baseline **tidak pernah diinjeksi** (mis. profile punya
+  `Cookie` + `X-CSRF-Token`, request baseline hanya punya `Cookie` → hanya `Cookie` diganti;
+  `X-CSRF-Token` tidak ditambahkan).
+- Header baseline yang tidak ada di profile dibiarkan nilai victim.
+- Endpoint tanpa irisan header baseline ↔ profile di-skip (tidak dikirim).
+- Profil dijalankan untuk semua endpoint worklist yang punya raw request cocok (method + URL/
+  template); raw request dibaca dari `BASE.bodies/<scope>.txt` hasil `raw_request` IdMirror.
+
+### Output dan arti
+- `findings.html`: tabel ringkas (method, template, seed, profile, baseline HTTP, attacker
+  HTTP, error, URL). Warna hanya kelas HTTP code (2xx/3xx/4xx/5xx), **bukan verdict**.
+- `findings.csv`: kolom `method, template, seed, profile, baseline_http_status,
+  attacker_http_status, replaced_headers, error, url`.
+- `findings.json`: `{meta, findings}` untuk konsumsi lanjutan.
+- `baseline_http_status` = HTTP code response victim yang tercatat di worklist idwatch.
+  `attacker_http_status` = HTTP code hasil replay aktif profile attacker. Error koneksi/timeout
+  mengisi `error` dan `attacker_http_status` kosong (retry sesuai `--retries`).
+- Redirect tidak diikuti secara otomatis; code redirect dicatat apa adanya. Response body
+  tidak disimpan (cukup HTTP code).
+
+### Edge case
+- Raw request tidak ada / worklist tanpa pasangan archive → warning + endpoint di-skip.
+- Semua endpoint di-skip karena header mismatch → exit 0 dengan findings kosong + warning.
+- Koneksi gagal/timeout setelah retry → baris finding berisi `error`, tanpa verdict.
+- `pyyaml` dibutuhkan untuk `profiles.yaml`; replay HTTP memakai stdlib (`http.client`),
+  tidak butuh `httpx`/`requests`.
+
+---
+
 ## Format Seed
 
 Cara tercepat: flag `--id` (tanpa file).
@@ -443,8 +518,9 @@ jar cf IdMirror.jar IdMirror*.class META-INF/services/burp.api.montoya.BurpExten
 
 ## Keamanan & Batasan
 
-- **Zero outbound requests** — tool tidak pernah kontak target
-- **Passive only** — tidak handle auth, rate-limit, exploit
+- **idwatch core passive** — zero outbound request ke target; tidak handle auth/exploit
+- **autorize terpisah dan aktif** — hanya mengirim replay saat user menjalankan CLI atau
+  `Shift+A`; output HTTP code saja tanpa verdict otomatis
 - **BOLA only** — tidak ada BFLA, heuristik role/admin
 - **Localhost only** — ingest bind `127.0.0.1` saja
 - **Drop-before-store** — out-of-scope / tidak ada seed **tidak pernah** ditulis ke disk
@@ -457,7 +533,10 @@ jar cf IdMirror.jar IdMirror*.class META-INF/services/burp.api.montoya.BurpExten
 |---------|---------|
 | `openpyxl not installed` | XLSX dilewati, CSV + sitemap CSV tetap jalan. `pip install openpyxl` untuk XLSX |
 | `TUI requires 'textual'` | `pip install textual`. Tanpa itu tool fallback ke mode CLI biasa |
-| `pyyaml tidak terinstal` saat buka `A` | `pip install pyyaml` untuk menyimpan/membaca `profiles.yaml` |
+| `pyyaml tidak terinstal` saat buka modal profiles (`a`) | `pip install pyyaml` untuk menyimpan/membaca `profiles.yaml` |
+| `worklist belum ada` saat `Shift+A` | Worklist `BASE.csv` belum ditulis; jalankan `python3 idwatch.py export --out BASE` atau selesaikan sesi lalu buka viewer TUI |
+| `Findings ready` tidak muncul | Cek `findings.log` di folder target; pastikan `--profiles` berisi header yang sama dengan baseline request |
+| `autorize` skip semua endpoint | Baseline request tidak punya header yang cocok dengan profile (header profile tidak pernah diinjeksi) atau raw request archive `BASE.bodies` kosong |
 | `IdMirror.jar` tidak load | Pastikan Burp 2023.x+ (Montoya API); compile ulang dengan `--release 17` dan `montoya-api.jar` Burp Anda |
 | Tidak ada event | Cek scope aktif (`--scope` atau `BASE.scope.txt`) match target, seed ada di `--id`/`ids.txt`, Burp Proxy intercept ON |
 | Port 9000 bentrok | `IdMirror.java` hardcode `9000`; ubah `INGEST_URL` lalu recompile, atau bebaskan port 9000 |

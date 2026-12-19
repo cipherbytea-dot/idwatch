@@ -67,7 +67,8 @@ ensure_profiles_file() {
   [ -e "$path" ] && return 0
   mkdir -p -- "$(dirname -- "$path")"
   cat > "$path" <<'YAML'
-# Attacker credential profiles (autorize). Edit via idwatch TUI: key A.
+# Attacker credential profiles (autorize). Edit via idwatch TUI: key a
+# (di screen Endpoints; key A di screen lain).
 # Satu profil = headers dict; key = nama header Burp, value = nilai mentah.
 profiles: []
 YAML
