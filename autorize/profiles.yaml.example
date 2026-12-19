@@ -1,0 +1,22 @@
+# Attacker credential profiles for autorize.
+# Satu profile = flat `headers` dict.
+#   key   = nama header persis seperti di Burp (Cookie, Authorization, X-CSRF-Token, ...)
+#   value = nilai header mentah hasil copy dari Burp (tanpa parsing/splitting)
+#
+# Aturan substitusi per request:
+#   - Hanya header yang ADA di baseline victim request DAN ADA di profile yang diganti.
+#   - Header profile yang tidak ada di baseline TIDAK PERNAH diinjeksi.
+#   - Header baseline yang tidak ada di profile dibiarkan apa adanya.
+#   - Request tanpa irisan header baseline<->profile di-skip (tidak dikirim).
+#
+# Semua profile dijalankan sekaligus. Output hanya memuat HTTP code
+# (baseline vs attacker); tidak ada verdict otomatis.
+profiles:
+  - name: "attacker_user_b"
+    headers:
+      Cookie: "session_id=REPLACE_ME; csrf_token=REPLACE_ME"
+      X-CSRF-Token: "REPLACE_ME"
+  - name: "attacker_admin"
+    headers:
+      Cookie: "session_id=REPLACE_ME"
+      Authorization: "Bearer REPLACE_ME"
