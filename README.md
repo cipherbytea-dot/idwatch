@@ -24,7 +24,7 @@ Dua cara menjalankan:
 # 2. Jalankan idwatch
 python3 idwatch.py --scope https://target.com/api --id 1042 --out out/report --tui
 
-# 3. Browse via Burp Proxy → event masuk live di TUI
+# 3. Browse via Burp Proxy → event masuk live di TUI (body response ikut ter-capture)
 #    Tekan q → report final: out/report.events.csv, out/report.csv, out/report.xlsx
 ```
 
@@ -96,7 +96,7 @@ Gunakan `--scope` yang cocok dengan URL target. Scope juga bisa disimpan di `BAS
 - Arahkan browser/proxy ke Burp (mis. 127.0.0.1:8080).
 - Login dan jelajahi fitur yang memakai ID objek Anda (profil, order, dokumen).
 - Burp meneruskan traffic → IdMirror POST ke `127.0.0.1:9000/ingest`.
-- Di TUI: `1` Endpoints, `2` Coverage, `3` Events, `4` Sitemap, `?` Help.
+- Di TUI: `1` Endpoints, `2` Coverage, `3` Events, `4` Sitemap, `5` Compare, `?` Help.
 - Tekan `i` untuk menambah seed baru, `o` untuk mengelola scope aktif.
 - Tekan `q` → report ditulis ke `out/report.events.csv`, `out/report.csv`,
   `out/report.xlsx`, `out/report.sitemap.csv`.
@@ -113,6 +113,8 @@ curl -s -X POST http://127.0.0.1:9000/ingest \
     "url":"https://target.com/api/users/1042",
     "status":200,
     "resp_len":1200,
+    "resp_content_type":"application/json",
+    "resp_body":"{\"order_id\":1042}",
     "timestamp":"2026-12-17T10:00:00Z",
     "content_type":"application/json",
     "body":"{\"user_id\": 1042}",
@@ -185,8 +187,8 @@ Perilaku script:
 
 Opsi `start`: `--scope VALUE` (boleh diulang), `--name NAMA`, `--out BASE`, `--ids-file PATH`,
 `--profiles-file PATH`, `--id [label=]VALUE`, `--include REGEX`, `--exclude REGEX`,
-`--port PORT`, `--max-body BYTES`, `--proxy-only`, `--learn`, `--no-tui`. Opsi lain di luar
-daftar ini ditolak dengan pesan error.
+`--port PORT`, `--max-body BYTES`, `--max-resp-body BYTES`, `--proxy-only`, `--learn`,
+`--no-tui`. Opsi lain di luar daftar ini ditolak dengan pesan error.
 
 ---
 
@@ -226,6 +228,7 @@ Firefox → Burp Suite → Target
 | `--out` | Base path output (default: `report`) → `BASE.events.csv`, `BASE.csv`, `BASE.xlsx`, `BASE.sitemap.csv` |
 | `--port` | Port ingest (default: 9000) |
 | `--max-body` | Max byte body JSON yang di-scan (default: 65536) |
+| `--max-resp-body` | Max byte response body yang disimpan di event/archive (default: 65536; `0` = kosongkan) |
 | `--include` / `--exclude` | Regex path filter tambahan (AND dengan scope) |
 | `--proxy-only` | Hanya event dari Burp Proxy |
 | `--learn` | Reserved (OFF by default) |
@@ -257,11 +260,11 @@ python3 idwatch.py tui --out out/report --ids-file ids.txt
 
 **Screens:** `1` Endpoints (tabel grouped per status + detail panel JSON), `2` Coverage
 (seed → endpoint unik), `3` Events (live feed), `4` Sitemap (pohon kandidat dari worklist),
-`?` Help.
+`5` Compare (side-by-side baseline vs attacker untuk findings autorize), `?` Help.
 
 Header menampilkan `mode`, `seeds`, `events`, `groups`, `scope`, dan baris progress
 `todo=N vuln=N safe=N tested=N skip=N`. Footer global selalu menampilkan
-`i:seed o:scope a:profiles A:autorize 4:Sitemap`.
+`i:seed o:scope a:profiles A:autorize 5:Compare`.
 
 Tabel Endpoints: `#`, `Method`, `Path`, `Loc`, `Seeds`, `HTTP` — dikelompokkan per status
 tracking (`TODO → VULN → SAFE → TESTED → SKIP`) dengan header `── STATUS (N) ──`. Kolom
@@ -270,8 +273,11 @@ tetap (`DELETE → PUT → PATCH → POST → GET → HEAD → lainnya`).
 
 | Key | Aksi |
 |-----|------|
-| `1` `2` `3` `4` `?` | Pindah screen Endpoints / Coverage / Events / Sitemap / Help |
+| `1` `2` `3` `4` `5` `?` | Pindah screen Endpoints / Coverage / Events / Sitemap / Compare / Help |
 | `q` / `ctrl+c` | Quit — report final (merge status) ditulis saat exit |
+| `5` | Screen Compare: daftar findings autorize; kiri baseline (victim capture), kanan attacker (replay), bawah perbandingan body JSON |
+| `j` `k` / `↑` `↓` | Di Compare: pindah finding; `/` atau `f` filter (method/template/profile/url/hasil compare/isi body) |
+| `c` | Di Compare: copy JSON finding terpilih |
 | `r` | Refresh data |
 | `i` | Modal tambah seed: nilai polos atau `label=nilai`; dedup; append ke ids-file; berlaku mulai traffic berikutnya |
 | `o` | Overlay scope aktif (`cli`/`file`): `a` tambah, `e` edit scope terpilih, `d` hapus, `↑/↓` pilih, `esc` tutup; file disimpan ke `BASE.scope.txt` |
@@ -324,6 +330,14 @@ tidak dihapus, dan report saat exit tetap memuat seluruh worklist.
   `BASE.scope.txt` (`o`), dan `profiles.yaml` target (`a`). Report CSV/XLSX/sitemap ditulis
   saat shutdown atau `export`.
 
+**Screen Compare (key `5`):** membaca `<folder target>/findings.json` hasil autorize dan
+menampilkan split view **baseline (victim capture) | attacker (replay)** per finding:
+HTTP code, header/body request, response body (JSON di-highlight), header yang diganti, dan
+panel **Body comparison** (format JSON, status `same` / `json-diff` / `text-diff` /
+`attacker-empty` / `baseline-empty` / `unavailable` / `ERROR`). Diff entry diberi warna:
+added=hijau, removed=merah, changed=kuning. `j`/`k` atau `↑`/`↓` pindah finding, `/` atau `f`
+filter, `c` copy JSON finding. Tidak ada verdict otomatis; user memutuskan VULN/SAFE.
+
 **Attacker profiles (autorize):** tekan `a` (di Endpoints; `A` di screen lain) untuk menyimpan kredensial
 attacker ke `<folder target>/profiles.yaml` (default: `profiles.yaml` di folder `--out`;
 override `--profiles-file PATH`). Daftar profil punya kolom `#`, `Profile`, `Headers`;
@@ -357,7 +371,8 @@ menampilkan pesan `pip install pyyaml` tanpa menghentikan TUI.
 `autorize/` adalah tool CLI aktif terpisah dari `idwatch`. `idwatch` tetap pasif; `autorize`
 membaca worklist + arsip raw request dari `idwatch`, mengganti kredensial attacker per request
 sesuai `profiles.yaml`, lalu mengirim replay aktif ke target. Semua keputusan VULN/SAFE manual:
-output hanya mencatat HTTP code baseline vs attacker, tanpa verdict otomatis.
+output mencatat HTTP code baseline vs attacker, request/response body baseline (dari capture
+`idwatch`) dan attacker (dari replay), plus perbandingan body JSON, tanpa verdict otomatis.
 
 ### Alur via TUI
 1. Selesaikan capture di `idwatch` sampai worklist tersedia (`BASE.csv`).
@@ -386,7 +401,9 @@ Atau via module: `python3 -m autorize.autorize --worklist ...`.
 |------|-----------|
 | `--worklist PATH` | Wajib. Worklist `BASE.csv` hasil idwatch |
 | `--profiles PATH` | `profiles.yaml` attacker (default: `profiles.yaml` di folder worklist) |
-| `--bodies-dir PATH` | Folder arsip raw request (default: `BASE.bodies` di sebelah worklist) |
+| `--bodies-dir PATH` | Folder arsip raw request + response (default: `BASE.bodies` di sebelah worklist) |
+| `--events PATH` | `BASE.events.csv` untuk baseline `resp_body` (default: di sebelah worklist) |
+| `--max-resp-body BYTES` | Batas response body attacker yang disimpan per replay (default: 65536; `0` = kosongkan) |
 | `--out BASE` | Base output `findings` (default: `findings` di folder worklist); menulis `BASE.html`, `BASE.csv`, `BASE.json` |
 | `--profile NAME` | Filter satu nama profile (default: semua profile) |
 | `--rate N` | Batas request/detik (default: 5; `<= 0` tanpa batas) |
@@ -405,16 +422,24 @@ Atau via module: `python3 -m autorize.autorize --worklist ...`.
   template); raw request dibaca dari `BASE.bodies/<scope>.txt` hasil `raw_request` IdMirror.
 
 ### Output dan arti
-- `findings.html`: tabel ringkas (method, template, seed, profile, baseline HTTP, attacker
-  HTTP, error, URL). Warna hanya kelas HTTP code (2xx/3xx/4xx/5xx), **bukan verdict**.
-- `findings.csv`: kolom `method, template, seed, profile, baseline_http_status,
-  attacker_http_status, replaced_headers, error, url`.
-- `findings.json`: `{meta, findings}` untuk konsumsi lanjutan.
+- `findings.html`: tabel berisi method, template, seed, profile, baseline/attacker HTTP code,
+  kolom collapsible **Request (baseline | attacker)** dan **Response (baseline | attacker)**
+  (body JSON di-highlight), serta **Body comparison** (diff JSON berwarna). **Bukan verdict**.
+- `findings.csv`: `method, template, seed, profile, baseline_http_status, attacker_http_status,
+  replaced_headers, replaced_header_names, baseline_request_headers, attacker_request_headers,
+  baseline_request_body, attacker_request_body, baseline_resp_body, attacker_resp_body,
+  baseline_resp_content_type, attacker_resp_content_type, attacker_resp_truncated,
+  body_equal, body_format, baseline_empty, attacker_empty, body_diff, error, url`.
+- `findings.json`: `{meta, findings}`; tiap finding juga punya `body_comparison` JSON:
+  `{equal, format, baseline_empty, attacker_empty, baseline_len, attacker_len, diff,
+  diff_truncated, attacker_available}`. `diff` berisi entry `{path, kind, baseline, attacker}`.
 - `baseline_http_status` = HTTP code response victim yang tercatat di worklist idwatch.
   `attacker_http_status` = HTTP code hasil replay aktif profile attacker. Error koneksi/timeout
   mengisi `error` dan `attacker_http_status` kosong (retry sesuai `--retries`).
-- Redirect tidak diikuti secara otomatis; code redirect dicatat apa adanya. Response body
-  tidak disimpan (cukup HTTP code).
+- `baseline_resp_body` diambil dari `BASE.events.csv` (fallback ke archive response),
+  `attacker_resp_body` dari replay aktif dibatasi `--max-resp-body`. Body kosong/di luar batas
+  dicatat faktual (`attacker_empty` / `attacker_resp_truncated`) tanpa verdict.
+- Redirect tidak diikuti secara otomatis; code redirect dicatat apa adanya.
 
 ### Edge case
 - Raw request tidak ada / worklist tanpa pasangan archive → warning + endpoint di-skip.
@@ -454,15 +479,15 @@ template. Tanpa label → placeholder `{id}`.
 
 | File | Deskripsi |
 |------|-----------|
-| `BASE.events.csv` | Live append mentah, satu baris per event yang match (tanpa dedup); kolom `http_status` untuk status HTTP response |
+| `BASE.events.csv` | Live append mentah, satu baris per event yang match (tanpa dedup); kolom `http_status`, `resp_content_type`, dan `resp_body` (response body ter-capture, dipotong ke `--max-resp-body`) |
 | `BASE.csv` | Worklist grouped: satu baris per kandidat unik (dedup), termasuk `query_keys`, `http_status`, `status`, `notes`, `first_seen`, `last_seen` |
 | `BASE.xlsx` | Tiga sheet: `endpoints`, `coverage` (seed → endpoint unik), `sitemap` |
 | `BASE.sitemap.csv` | Pohon kandidat dari worklist: kolom `node, depth, methods, endpoints, todo, tested, vuln, safe, skip`; `methods` hanya terisi di baris daun template |
 | `BASE.status.csv` | Sidecar status tracking user: `group_key, status, notes, updated_at`; ditulis segera saat berubah dan di-merge ke report |
 | `BASE.scope.txt` | Daftar scope persisten (satu per baris) dari edit TUI; `--scope` CLI tidak ditulis ke file ini |
 | `profiles.yaml` | Kredensial attacker per target dari modal TUI `a` (format `profiles: [{name, headers}]`); dibaca autorize |
-| `findings.html` / `.csv` / `.json` / `.log` | Output `autorize` per target dari `Shift+A` di Endpoints (hanya HTTP code baseline vs attacker, tanpa verdict otomatis) |
-| `BASE.bodies/<scope>.txt` | Arsip full raw HTTP request (request line + headers + body) untuk event yang lolos semua filter (scope, seed, `resp_len >= 700`, source/path); satu entry dipisah `---`; nama file dari segmen terakhir path scope (mis. `https://vercel.com/api/v1` → `v1.txt`, `vercel.com` → `vercel_com.txt`) |
+| `findings.html` / `.csv` / `.json` / `.log` | Output `autorize` per target dari `Shift+A` di Endpoints: HTTP code baseline vs attacker + request/response body baseline vs attacker + `body_comparison` JSON; tanpa verdict otomatis |
+| `BASE.bodies/<scope>.txt` | Arsip full raw HTTP request (request line + headers + body) plus section `--- RESPONSE ---` berisi `Content-Type` dan response body untuk event yang lolos semua filter (scope, seed, `resp_len >= 700`, source/path); satu entry dipisah `---`; nama file dari segmen terakhir path scope (mis. `https://vercel.com/api/v1` → `v1.txt`, `vercel.com` → `vercel_com.txt`) |
 
 Worklist dedup: varian trailing/duplicate slash, urutan param query, case method, dan seed
 berbeda pada endpoint sama digabung menjadi satu baris (`sample_ids` berisi semua seed).
@@ -504,9 +529,9 @@ Contoh:
 
 ## Build Burp Extension
 
-`burp/IdMirror.jar` sudah tersedia di repo (langsung load di Burp Extender). Untuk compile ulang
-dari source `burp/IdMirror.java`, Anda perlu `montoya-api.jar` dari instalasi Burp Suite
-(tidak disertakan di repo):
+`burp/IdMirror.jar` sudah tersedia di repo (langsung load di Burp Extender; sudah termasuk
+capture `resp_content_type` + `resp_body`). Untuk compile ulang dari source `burp/IdMirror.java`,
+Anda perlu `montoya-api.jar` dari instalasi Burp Suite (tidak disertakan di repo):
 
 ```bash
 cd burp
@@ -516,6 +541,8 @@ jar cf IdMirror.jar IdMirror*.class META-INF/services/burp.api.montoya.BurpExten
 ```
 
 **Non-blocking**: worker thread + timeout 2 detik + discard policy. Browsing **tidak pernah stall**.
+Batas response body default 64KB; override via system property `-Didwatch.maxRespBody=BYTES`
+saat menjalankan Burp. Response non-teks (di luar JSON/text/XML) tidak di-mirror (`resp_body=null`).
 
 > **Penting:** `--release 17` menghasilkan class file versi 61 (Java 17), cocok dengan `montoya-api.jar`.
 > Tanpa itu, JDK 21+ menghasilkan versi 65 yang bisa ditolak Burp dengan error
@@ -528,7 +555,7 @@ jar cf IdMirror.jar IdMirror*.class META-INF/services/burp.api.montoya.BurpExten
 
 - **idwatch core passive** — zero outbound request ke target; tidak handle auth/exploit
 - **autorize terpisah dan aktif** — hanya mengirim replay saat user menjalankan CLI atau
-  `Shift+A`; output HTTP code saja tanpa verdict otomatis
+  `Shift+A`; output HTTP code + perbandingan body faktual tanpa verdict otomatis
 - **BOLA only** — tidak ada BFLA, heuristik role/admin
 - **Localhost only** — ingest bind `127.0.0.1` saja
 - **Drop-before-store** — out-of-scope / tidak ada seed **tidak pernah** ditulis ke disk

@@ -10,8 +10,8 @@ from textual.screen import ModalScreen
 from textual.widgets import Input
 
 from .screens import (
-    AttackerProfileModal, CoverageScreen, EndpointsScreen, EventsScreen,
-    HelpScreen, InputModal, ScopeOverlay, SitemapScreen,
+    AttackerProfileModal, CompareScreen, CoverageScreen, EndpointsScreen,
+    EventsScreen, HelpScreen, InputModal, ScopeOverlay, SitemapScreen,
 )
 from .themes import IDWATCH_THEME
 
@@ -66,10 +66,40 @@ Screen {
     border-title-align: center;
     padding: 0 1;
 }
-#table, #events, #coverage, #sitemap {
+#table, #events, #coverage, #sitemap, #compare-table {
     height: 1fr;
     width: 1fr;
     background: #1a1b26;
+}
+#compare-table {
+    height: 30%;
+    min-height: 6;
+}
+#compare-panes {
+    height: 1fr;
+    width: 1fr;
+    layout: horizontal;
+}
+.compare-pane {
+    width: 1fr;
+    height: 1fr;
+    border: round #414868;
+    border-title-align: center;
+    padding: 0 1;
+    margin-right: 1;
+    overflow-y: auto;
+}
+#compare-baseline, #compare-attacker {
+    height: auto;
+    width: 1fr;
+}
+#compare-diff {
+    height: 10;
+    min-height: 5;
+    width: 1fr;
+    border-top: solid #414868;
+    overflow-y: auto;
+    padding: 0 1;
 }
 #detail {
     height: 40%;
@@ -255,6 +285,7 @@ class IdWatchApp(App):
         "coverage": CoverageScreen,
         "events": EventsScreen,
         "sitemap": SitemapScreen,
+        "compare": CompareScreen,
         "help": HelpScreen,
     }
     BINDINGS = [
@@ -262,6 +293,7 @@ class IdWatchApp(App):
         Binding("2", "show_coverage", "Coverage"),
         Binding("3", "show_events", "Events"),
         Binding("4", "show_sitemap", "Sitemap"),
+        Binding("5", "show_compare", "Compare"),
         Binding("question_mark", "show_help", "Help"),
         Binding("r", "refresh_data", "Refresh"),
         Binding("i", "add_seed", "Add seed"),
@@ -310,6 +342,9 @@ class IdWatchApp(App):
 
     def action_show_sitemap(self):
         self.switch_screen("sitemap")
+
+    def action_show_compare(self):
+        self.switch_screen("compare")
 
     def action_show_help(self):
         self.switch_screen("help")

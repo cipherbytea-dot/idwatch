@@ -9,8 +9,9 @@
 #   - Header baseline yang tidak ada di profile dibiarkan apa adanya.
 #   - Request tanpa irisan header baseline<->profile di-skip (tidak dikirim).
 #
-# Semua profile dijalankan sekaligus. Output hanya memuat HTTP code
-# (baseline vs attacker); tidak ada verdict otomatis.
+# Semua profile dijalankan sekaligus. Output memuat HTTP code baseline vs
+# attacker, request/response body baseline vs attacker, dan body_comparison
+# JSON; tidak ada verdict otomatis.
 profiles:
   - name: "attacker_user_b"
     headers:

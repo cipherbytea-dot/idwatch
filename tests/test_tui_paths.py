@@ -20,6 +20,30 @@ class TestTuiPaths(unittest.TestCase):
                          "findings.html"),
         )
 
+    def test_findings_json_path_and_load(self):
+        import json
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            worklist = os.path.join(tmp, "report.csv")
+            findings = {
+                "findings": [
+                    {"method": "GET", "template": "/api/x/{id}", "profile": "p"},
+                    "broken",
+                ]
+            }
+            with open(os.path.join(tmp, "findings.json"), "w", encoding="utf-8") as fh:
+                json.dump(findings, fh)
+            source = TUIDataSource(
+                "viewer", GroupingState(), worklist_path=worklist,
+            )
+            self.assertEqual(
+                source.get_findings_json_path(),
+                os.path.join(tmp, "findings.json"),
+            )
+            loaded = source.load_findings()
+            self.assertEqual(len(loaded), 1)
+            self.assertEqual(loaded[0]["template"], "/api/x/{id}")
+
     def test_project_root_contains_autorize_package(self):
         root = _project_root()
         self.assertTrue(

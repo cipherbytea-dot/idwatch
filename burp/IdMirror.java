@@ -37,6 +37,10 @@ import java.util.concurrent.TimeUnit;
 public class IdMirror implements BurpExtension {
     private static final String INGEST_URL = "http://127.0.0.1:9000/ingest";
     private static final int MAX_BODY = 64 * 1024;
+    // Response body mirror cap (JSON/text only). Override with
+    // -Didwatch.maxRespBody=BYTES when compiling/loading the extension.
+    private static final int MAX_RESP_BODY =
+            Integer.getInteger("idwatch.maxRespBody", 64 * 1024);
     // Safety cap for the full raw request mirror (headers + body). Typical
     // API requests are far smaller; oversized uploads are left uncaptured
     // instead of stalling Burp's mirror worker.
@@ -99,6 +103,16 @@ public class IdMirror implements BurpExtension {
             body = req.bodyToString();
         }
 
+        // Baseline response body for autorize comparison (JSON/text only).
+        // Oversized/non-text responses leave resp_body = null.
+        String respContentType = response.headerValue("Content-Type");
+        String respBody = null;
+        if (respContentType != null
+                && isTextual(respContentType)
+                && response.body().length() <= MAX_RESP_BODY) {
+            respBody = response.bodyToString();
+        }
+
         String source = mapSource(response.toolSource());
         String rawRequest = buildRawRequest(req);
 
@@ -108,6 +122,8 @@ public class IdMirror implements BurpExtension {
         sb.append("\"url\":").append(jsonString(url)).append(',');
         sb.append("\"status\":").append(status).append(',');
         sb.append("\"resp_len\":").append(respLen).append(',');
+        sb.append("\"resp_content_type\":").append(jsonString(respContentType)).append(',');
+        sb.append("\"resp_body\":").append(jsonString(respBody)).append(',');
         sb.append("\"timestamp\":").append(jsonString(timestamp)).append(',');
         sb.append("\"content_type\":").append(jsonString(contentType)).append(',');
         sb.append("\"body\":").append(jsonString(body)).append(',');
@@ -167,6 +183,17 @@ public class IdMirror implements BurpExtension {
     private static boolean isJson(String contentType) {
         String base = contentType.split(";", 2)[0].trim().toLowerCase();
         return base.equals("application/json") || base.endsWith("+json");
+    }
+
+    private static boolean isTextual(String contentType) {
+        String base = contentType.split(";", 2)[0].trim().toLowerCase();
+        return base.startsWith("text/")
+                || base.equals("application/json")
+                || base.endsWith("+json")
+                || base.equals("application/xml")
+                || base.endsWith("+xml")
+                || base.equals("application/javascript")
+                || base.equals("application/x-www-form-urlencoded");
     }
 
     private static String mapSource(ToolSource toolSource) {

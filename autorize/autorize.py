@@ -2,7 +2,8 @@
 """autorize CLI: standalone active BOLA replay using idwatch worklist.
 
 Sends authenticated attacker requests based on credentials from profiles.yaml.
-Reports only raw HTTP status codes (baseline vs attacker); no automatic verdict.
+Captures baseline and attacker request/response bodies and reports a factual
+body comparison plus raw HTTP status codes; no automatic verdict.
 """
 import argparse
 import csv
@@ -18,14 +19,33 @@ if __package__ in (None, ""):
 
 from autorize.html_report import write_html
 from autorize.replay import (
-    iter_raw_requests, load_profiles, load_worklist, make_finding,
-    plan_jobs, send_request,
+    iter_raw_requests, load_baseline_responses, load_profiles,
+    load_worklist, make_finding, plan_jobs, send_request_with_body,
 )
 
 FINDINGS_FIELDS = [
     "method", "template", "seed", "profile", "baseline_http_status",
-    "attacker_http_status", "replaced_headers", "error", "url",
+    "attacker_http_status", "replaced_headers", "replaced_header_names",
+    "baseline_request_headers", "attacker_request_headers",
+    "baseline_request_body", "attacker_request_body",
+    "baseline_resp_body", "attacker_resp_body",
+    "baseline_resp_content_type", "attacker_resp_content_type",
+    "attacker_resp_truncated", "body_equal", "body_format",
+    "baseline_empty", "attacker_empty", "body_diff", "error", "url",
 ]
+CSV_BODY_LIMIT = 8000
+
+
+def _csv_cell(value):
+    """Flatten nested display values for CSV; truncate large bodies."""
+    if value is None:
+        return ""
+    if isinstance(value, (dict, list)):
+        value = json.dumps(value, ensure_ascii=False, sort_keys=True)
+    text = str(value)
+    if len(text) > CSV_BODY_LIMIT:
+        return text[: CSV_BODY_LIMIT - 14] + "...[truncated]"
+    return text
 
 
 class RateLimiter:
@@ -51,22 +71,35 @@ def _sibling(path, filename):
     return os.path.join(parent, filename)
 
 
-def _bodies_dir_for(worklist_path):
+def _base_for(worklist_path):
     base = worklist_path
     if base.endswith(".csv"):
         base = base[:-4]
-    return base + ".bodies"
+    return base
 
 
-def _send_with_retry(job, limiter, timeout, retries):
+def _bodies_dir_for(worklist_path):
+    return _base_for(worklist_path) + ".bodies"
+
+
+def _events_path_for(worklist_path):
+    return _base_for(worklist_path) + ".events.csv"
+
+
+def _send_with_retry(job, limiter, timeout, retries, max_resp_body=65536):
     last_error = None
     for attempt in range(retries + 1):
         limiter.wait()
-        status, error = send_request(
+        status, error, body, content_type, truncated = send_request_with_body(
             job["raw"], job["headers"], job["url"], timeout=timeout,
+            max_resp_body=max_resp_body,
         )
         if error is None:
-            return make_finding(job, status, None)
+            return make_finding(
+                job, status, None, attacker_body=body,
+                attacker_content_type=content_type,
+                resp_body_truncated=truncated,
+            )
         last_error = error
     return make_finding(job, None, last_error)
 
@@ -80,9 +113,18 @@ def _write_outputs(out_base, findings, meta):
         writer = csv.writer(fh)
         writer.writerow(FINDINGS_FIELDS)
         for item in findings:
+            comparison = item.get("body_comparison") or {}
+            flat = dict(item)
+            flat["replaced_header_names"] = ";".join(
+                str(v) for v in (item.get("replaced_header_names") or [])
+            )
+            flat["body_equal"] = comparison.get("equal", "")
+            flat["body_format"] = comparison.get("format", "")
+            flat["baseline_empty"] = comparison.get("baseline_empty", "")
+            flat["attacker_empty"] = comparison.get("attacker_empty", "")
+            flat["body_diff"] = comparison.get("diff", [])
             writer.writerow([
-                "" if item.get(f) is None else item.get(f, "")
-                for f in FINDINGS_FIELDS
+                _csv_cell(flat.get(f)) for f in FINDINGS_FIELDS
             ])
     json_path = out_base + ".json"
     with open(json_path, "w", encoding="utf-8") as fh:
@@ -116,8 +158,16 @@ def _build_parser():
         help="Folder raw request archive (default: BASE.bodies di sebelah worklist)",
     )
     parser.add_argument(
+        "--events", default=None,
+        help="Path BASE.events.csv untuk baseline resp_body (default: di sebelah worklist)",
+    )
+    parser.add_argument(
         "--out", default=None,
         help="Base path output findings (default: findings di folder worklist)",
+    )
+    parser.add_argument(
+        "--max-resp-body", type=int, default=65536, metavar="BYTES",
+        help="Batas response body yang disimpan per replay (default: 65536)",
     )
     parser.add_argument(
         "--profile", default=None,
@@ -147,7 +197,9 @@ def main(argv=None):
     worklist_path = os.path.abspath(args.worklist)
     profiles_path = args.profiles or _sibling(worklist_path, "profiles.yaml")
     bodies_dir = args.bodies_dir or _bodies_dir_for(worklist_path)
+    events_path = args.events or _events_path_for(worklist_path)
     out_base = args.out or _sibling(worklist_path, "findings")
+    max_resp_body = max(0, int(args.max_resp_body or 0))
 
     try:
         worklist = load_worklist(worklist_path)
@@ -172,7 +224,17 @@ def main(argv=None):
             "semua endpoint di-skip",
             file=sys.stderr,
         )
-    jobs, skipped = plan_jobs(worklist, raw_requests, profiles)
+    baseline_responses = load_baseline_responses(events_path)
+    if not baseline_responses:
+        print(
+            f"[autorize] peringatan: baseline resp_body tidak ditemukan di "
+            f"{events_path}; baseline response body akan kosong",
+            file=sys.stderr,
+        )
+    jobs, skipped = plan_jobs(
+        worklist, raw_requests, profiles,
+        baseline_responses=baseline_responses,
+    )
     limiter = RateLimiter(args.rate)
     findings = []
     if jobs:
@@ -180,7 +242,7 @@ def main(argv=None):
             futures = [
                 pool.submit(
                     _send_with_retry, job, limiter, args.timeout,
-                    max(0, args.retries),
+                    max(0, args.retries), max_resp_body,
                 )
                 for job in jobs
             ]
@@ -196,12 +258,14 @@ def main(argv=None):
         "worklist": worklist_path,
         "profiles": profiles_path,
         "bodies_dir": bodies_dir,
+        "events": events_path,
+        "max_resp_body": max_resp_body,
         "profiles_used": [p.get("name", "") for p in profiles],
         "jobs": len(jobs),
         "sent": len(findings),
         "skipped_no_raw_request": skipped["no_raw_request"],
         "skipped_no_header_overlap": skipped["no_header_overlap"],
-        "note": "Raw HTTP status codes only; no automatic verdict.",
+        "note": "Raw HTTP status codes + factual body comparison; no automatic verdict.",
     }
     csv_path, json_path, html_path = _write_outputs(out_base, findings, meta)
     print(

@@ -10,10 +10,10 @@ from .sitemap import SITEMAP_FIELDS, build_tree, flatten_rows
 from .utils import clean_cell, truncate
 
 EVENTS_FIELDS = [
-    "timestamp", "method", "url", "http_status", "resp_len", "source",
-    "content_type", "id_location", "locations", "template",
-    "matched_seed", "body_keys", "query_keys", "body_template",
-    "example_body", "tags",
+    "timestamp", "method", "url", "http_status", "resp_len",
+    "resp_content_type", "resp_body", "source", "content_type",
+    "id_location", "locations", "template", "matched_seed", "body_keys",
+    "query_keys", "body_template", "example_body", "tags",
 ]
 
 GROUPED_FIELDS = [
@@ -29,8 +29,9 @@ COVERAGE_FIELDS = ["seed", "method", "template", "query_keys", "hits"]
 class EventWriter:
     """Append-only BASE.events.csv, flushed per row (crash-safe)."""
 
-    def __init__(self, base):
+    def __init__(self, base, max_resp_body=65536):
         self.path = base + ".events.csv"
+        self._max_resp_body = max(0, int(max_resp_body or 0))
         parent = os.path.dirname(os.path.abspath(self.path))
         os.makedirs(parent, exist_ok=True)
         need_header = not os.path.exists(self.path) or os.path.getsize(self.path) == 0
@@ -48,7 +49,13 @@ class EventWriter:
             pass
 
     def append(self, row):
-        self._writer.writerow([clean_cell(row.get(f, "")) for f in EVENTS_FIELDS])
+        values = []
+        for field in EVENTS_FIELDS:
+            value = row.get(field, "")
+            if field == "resp_body" and isinstance(value, str) and self._max_resp_body:
+                value = truncate(value, self._max_resp_body)
+            values.append(clean_cell(value))
+        self._writer.writerow(values)
         self._flush()
 
     def close(self):
@@ -172,7 +179,19 @@ class RequestWriter:
         name = self._name_for(str(scope_raw or ""))
         os.makedirs(self.dir, exist_ok=True)
         path = os.path.join(self.dir, name + ".txt")
-        entry = raw_request.rstrip("\r\n") + "\n---\n"
+        parts = [raw_request.rstrip("\r\n")]
+        resp_body = event.get("resp_body")
+        if isinstance(resp_body, str):
+            # Response is stored after the raw request, separated by a marker
+            # that cannot be confused with the `---` entry delimiter.
+            parts.append("--- RESPONSE ---")
+            resp_ctype = event.get("resp_content_type")
+            if isinstance(resp_ctype, str) and resp_ctype:
+                parts.append(f"Content-Type: {resp_ctype}")
+            parts.append("")
+            if resp_body:
+                parts.append(resp_body)
+        entry = "\n".join(parts).rstrip("\n") + "\n---\n"
         with open(path, "a", encoding="utf-8", errors="replace", newline="\n") as fh:
             fh.write(entry)
             fh.flush()

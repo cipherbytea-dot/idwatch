@@ -43,6 +43,7 @@ Opsi start (diteruskan ke idwatch.py dan disimpan):
   --exclude REGEX      Filter path yang dibuang
   --port PORT          Port ingest (default: 9000)
   --max-body BYTES     Batas ukuran body JSON (default: 65536)
+  --max-resp-body BYTES Batas ukuran response body yang disimpan (default: 65536)
   --proxy-only         Hanya event dari Burp Proxy
   --learn              Reserved, default OFF
 
@@ -278,6 +279,15 @@ cmd_start() {
         ;;
       --max-body=*)
         extra_args+=(--max-body "${1#*=}")
+        shift
+        ;;
+      --max-resp-body)
+        [ $# -ge 2 ] || die "opsi --max-resp-body butuh nilai"
+        extra_args+=(--max-resp-body "$2")
+        shift 2
+        ;;
+      --max-resp-body=*)
+        extra_args+=(--max-resp-body "${1#*=}")
         shift
         ;;
       --proxy-only)

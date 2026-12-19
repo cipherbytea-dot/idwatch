@@ -15,12 +15,14 @@ from unittest import mock
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from autorize import autorize as cli
-from autorize.diff import code_pair, normalize_status
+from autorize.diff import code_pair, compare_bodies, normalize_status
 from autorize.replay import (
-    build_attacker_headers, candidate_raw_requests, iter_raw_requests,
-    load_profiles, make_finding, parse_raw_request, plan_jobs,
-    send_request,
+    build_attacker_headers, candidate_raw_requests, changed_header_names,
+    iter_raw_requests, load_baseline_responses, load_profiles,
+    make_finding, parse_raw_request, plan_jobs, send_request,
+    send_request_with_body, split_archived_response,
 )
+from idwatch_core.report import EventWriter, RequestWriter
 
 
 class TestDiff(unittest.TestCase):
@@ -42,6 +44,37 @@ class TestDiff(unittest.TestCase):
         # Code pair never invents verdict/severity/reason fields.
         for forbidden in ("verdict", "reason", "severity", "status"):
             self.assertNotIn(forbidden, pair)
+
+
+    def test_compare_bodies_equal_json(self):
+        result = compare_bodies('{"a": 1, "b": [2]}', '{"b":[2],"a":1}')
+        self.assertTrue(result["equal"])
+        self.assertEqual(result["format"], "json")
+        self.assertEqual(result["diff"], [])
+        self.assertFalse(result["baseline_empty"])
+        self.assertFalse(result["attacker_empty"])
+
+    def test_compare_bodies_json_diff_and_empty(self):
+        result = compare_bodies(
+            '{"user_id": 1, "balance": 100}',
+            '{"user_id": 2, "balance": 100}',
+        )
+        self.assertFalse(result["equal"])
+        self.assertEqual(result["format"], "json")
+        paths = [entry["path"] for entry in result["diff"]]
+        self.assertIn("$.user_id", paths)
+        empty = compare_bodies('{"data": []}', "")
+        self.assertFalse(empty["equal"])
+        self.assertTrue(empty["attacker_empty"])
+        self.assertEqual(empty["format"], "text")
+
+    def test_compare_bodies_text_and_unavailable(self):
+        text = compare_bodies("hello", "hello")
+        self.assertTrue(text["equal"])
+        self.assertEqual(text["format"], "text")
+        missing = compare_bodies(None, "hello")
+        self.assertEqual(missing["format"], "unavailable")
+        self.assertFalse(missing["equal"])
 
 
 class TestParseRawRequest(unittest.TestCase):
@@ -225,6 +258,119 @@ class TestPlanJobs(unittest.TestCase):
         raws = list(iter_raw_requests(str(bodies)))
         self.assertEqual([r["target"] for r in raws], ["/a", "/b"])
 
+    def test_archive_stores_response_without_polluting_request_body(self):
+        base = str(self.dir / "report")
+        writer = RequestWriter(base)
+        event = {
+            "method": "GET",
+            "url": "http://target.test/api/only-cookie?teamId=t1",
+            "raw_request": (
+                "GET /api/only-cookie?teamId=t1 HTTP/1.1\r\n"
+                "Host: target.test\r\nCookie: v=1\r\n\r\n"
+            ),
+            "resp_body": '{"user_id": 1}',
+            "resp_content_type": "application/json",
+        }
+        writer.write("https://target.test/api", event)
+        raws = list(iter_raw_requests(writer.dir))
+        self.assertEqual(len(raws), 1)
+        self.assertEqual(raws[0]["body"], "")
+        self.assertEqual(raws[0]["archived_response"]["body"], '{"user_id": 1}')
+        self.assertEqual(
+            raws[0]["archived_response"]["content_type"], "application/json",
+        )
+        request_text, archived = split_archived_response(
+            "GET /a HTTP/1.1\nHost: t\n\nbody\n--- RESPONSE ---\n"
+            "Content-Type: application/json\n\n{\"x\": 1}\n"
+        )
+        self.assertTrue(request_text.startswith("GET /a"))
+        self.assertEqual(archived["body"], '{"x": 1}')
+
+    def test_baseline_response_fallback_from_archive(self):
+        row = {
+            "method": "GET", "template": "/api/only-cookie",
+            "matched_seed": "t1",
+            "example_url": "http://target.test/api/only-cookie?teamId=t1",
+            "http_status": "200",
+        }
+        raws = [dict(raw) for raw in self.raws]
+        raws[0] = dict(raws[0])
+        raws[0]["archived_response"] = {
+            "body": '{"archived": true}', "content_type": "application/json",
+        }
+        jobs, _ = plan_jobs([row], raws, self.profiles[:1])
+        self.assertEqual(jobs[0]["baseline_resp_body"], '{"archived": true}')
+        self.assertEqual(
+            jobs[0]["baseline_resp_content_type"], "application/json",
+        )
+
+    def test_event_writer_resp_body_and_truncation(self):
+        base = str(self.dir / "report")
+        writer = EventWriter(base, max_resp_body=100)
+        writer.append({
+            "timestamp": "2026-01-01T00:00:00Z", "method": "GET",
+            "url": "http://t.test/api/x", "http_status": 200,
+            "resp_len": 800, "resp_content_type": "application/json",
+            "resp_body": "x" * 200,
+        })
+        writer.close()
+        rows = list(csv.DictReader(open(writer.path, encoding="utf-8")))
+        self.assertIn("resp_body", rows[0])
+        self.assertEqual(len(rows[0]["resp_body"]), 100)
+        self.assertTrue(rows[0]["resp_body"].endswith("...[truncated]"))
+
+    def test_cli_has_max_resp_body_flag(self):
+        from idwatch_core.cli import _build_main_parser
+        args = _build_main_parser().parse_args([
+            "--scope", "target.test", "--max-resp-body", "1234",
+        ])
+        self.assertEqual(args.max_resp_body, 1234)
+
+    def test_baseline_response_and_request_bodies_in_finding(self):
+        row = {
+            "method": "GET", "template": "/api/only-cookie",
+            "matched_seed": "t1",
+            "example_url": "http://target.test/api/only-cookie?teamId=t1",
+            "http_status": "200",
+        }
+        job, _ = plan_jobs(
+            [row], self.raws, self.profiles[:1],
+            baseline_responses={
+                ("GET", "/api/only-cookie?teamId=t1"): {
+                    "body": '{"user_id": 1}', "content_type": "application/json",
+                },
+            },
+        )
+        finding = make_finding(
+            job[0], 200, None, attacker_body='{"user_id": 1}',
+            attacker_content_type="application/json",
+        )
+        self.assertEqual(finding["baseline_resp_body"], '{"user_id": 1}')
+        self.assertEqual(finding["attacker_resp_body"], '{"user_id": 1}')
+        self.assertEqual(finding["baseline_resp_content_type"], "application/json")
+        self.assertEqual(finding["replaced_header_names"], ["cookie"])
+        self.assertIn("Cookie", finding["baseline_request_headers"])
+        self.assertEqual(finding["attacker_request_headers"]["Cookie"], "attacker=2")
+        self.assertTrue(finding["body_comparison"]["equal"])
+        self.assertNotIn("verdict", finding)
+
+    def test_load_baseline_responses_from_events(self):
+        events = self.dir / "report.events.csv"
+        events.write_text(
+            "timestamp,method,url,resp_len,resp_content_type,resp_body\n"
+            '2026-01-01T00:00:00Z,GET,http://t.test/api/x?b=2&a=1,10,application/json,"{""id"":1}"\n',
+            encoding="utf-8",
+        )
+        loaded = load_baseline_responses(str(events))
+        self.assertEqual(
+            loaded[("GET", "/api/x?a=1&b=2")]["body"], '{"id":1}',
+        )
+
+    def test_changed_header_names(self):
+        baseline = [("Host", "t"), ("Cookie", "v"), ("X-Token", "v")]
+        attacker = [("Host", "t"), ("Cookie", "a"), ("X-Other", "x")]
+        self.assertEqual(changed_header_names(baseline, attacker), ["cookie", "x-other", "x-token"])
+
     def test_load_profiles_yaml(self):
         path = self.dir / "profiles.yaml"
         path.write_text(
@@ -252,8 +398,9 @@ class TestReplayHTTP(unittest.TestCase):
                 cls.seen.append((self.path, {
                     k.lower(): v for k, v in self.headers.items()
                 }))
-                body = b"ok"
+                body = b'{"ok": true, "id": 1}'
                 self.send_response(200)
+                self.send_header("Content-Type", "application/json")
                 self.send_header("Content-Length", str(len(body)))
                 self.end_headers()
                 self.wfile.write(body)
@@ -292,6 +439,21 @@ class TestReplayHTTP(unittest.TestCase):
         self.assertEqual(seen_headers["user-agent"], "ua")
         self.assertNotIn("x-extra", seen_headers)
 
+    def test_send_request_with_body_captures_response(self):
+        host = f"127.0.0.1:{self.port}"
+        raw = parse_raw_request(
+            f"GET /check HTTP/1.1\nHost: {host}\nCookie: victim=1\n"
+        )
+        status, error, body, ctype, truncated = send_request_with_body(
+            raw, raw["headers"], f"http://{host}/check", timeout=3,
+            max_resp_body=1024,
+        )
+        self.assertEqual(status, 200)
+        self.assertIsNone(error)
+        self.assertEqual(body, '{"ok": true, "id": 1}')
+        self.assertIn("application/json", ctype)
+        self.assertFalse(truncated)
+
     def test_connection_error_reports_error_not_status(self):
         raw = parse_raw_request(
             "GET /check HTTP/1.1\nHost: 127.0.0.1:1\nCookie: victim=1\n"
@@ -315,10 +477,10 @@ class TestRetryAndOutputs(unittest.TestCase):
 
         def fake_send(*args, **kwargs):
             calls.append(1)
-            return None, "TimeoutError: timed out"
+            return None, "TimeoutError: timed out", None, "", False
 
         limiter = cli.RateLimiter(0)
-        with mock.patch.object(cli, "send_request", side_effect=fake_send):
+        with mock.patch.object(cli, "send_request_with_body", side_effect=fake_send):
             finding = cli._send_with_retry(job, limiter, 1.0, retries=2)
         self.assertEqual(len(calls), 3)
         self.assertIsNone(finding["attacker_http_status"])
@@ -332,12 +494,16 @@ class TestRetryAndOutputs(unittest.TestCase):
             "baseline_http_status": 200, "raw": {}, "headers": [],
             "replaced_headers": 1,
         }
-        responses = [(None, "ConnectionError: down"), (403, None)]
+        responses = [
+            (None, "ConnectionError: down", None, "", False),
+            (403, None, '{"error": "forbidden"}', "application/json", False),
+        ]
 
-        with mock.patch.object(cli, "send_request", side_effect=responses):
+        with mock.patch.object(cli, "send_request_with_body", side_effect=responses):
             finding = cli._send_with_retry(job, cli.RateLimiter(0), 1.0, 1)
         self.assertEqual(finding["attacker_http_status"], 403)
         self.assertEqual(finding["error"], "")
+        self.assertEqual(finding["attacker_resp_body"], '{"error": "forbidden"}')
 
     def test_write_outputs_codes_only_and_html_escape(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -348,7 +514,16 @@ class TestRetryAndOutputs(unittest.TestCase):
                 "url": "http://t.test/api/1",
                 "baseline_http_status": 200,
                 "attacker_http_status": 403,
-                "replaced_headers": 1, "error": "",
+                "replaced_headers": 1, "replaced_header_names": ["cookie"],
+                "baseline_resp_body": '{"id": 1}',
+                "attacker_resp_body": '{"id": 2}',
+                "body_comparison": {
+                    "equal": False, "format": "json",
+                    "baseline_empty": False, "attacker_empty": False,
+                    "baseline_len": 9, "attacker_len": 9,
+                    "diff": [{"path": "$.id", "kind": "changed"}],
+                },
+                "error": "",
             }]
             csv_path, json_path, html_path = cli._write_outputs(
                 base, findings, {"note": "codes only"}
@@ -358,6 +533,8 @@ class TestRetryAndOutputs(unittest.TestCase):
             self.assertEqual(len(rows), 1)
             self.assertEqual(rows[0]["baseline_http_status"], "200")
             self.assertEqual(rows[0]["attacker_http_status"], "403")
+            self.assertEqual(rows[0]["body_equal"], "False")
+            self.assertIn("baseline_resp_body", rows[0])
             with open(json_path, encoding="utf-8") as fh:
                 data = json.load(fh)
             self.assertNotIn("verdict", data["findings"][0])
@@ -366,6 +543,8 @@ class TestRetryAndOutputs(unittest.TestCase):
             self.assertIn("&lt;script&gt;", html)
             self.assertNotIn("<script>", html)
             self.assertIn("Tidak ada verdict otomatis", html)
+            self.assertIn("Baseline HTTP", html)
+            self.assertIn("Request (baseline | attacker)", html)
 
 
 if __name__ == "__main__":

@@ -81,6 +81,10 @@ def _build_main_parser():
         help="Max JSON body bytes to scan (default: 65536).",
     )
     parser.add_argument(
+        "--max-resp-body", type=int, default=65536, metavar="BYTES",
+        help="Max response body bytes stored per event (default: 65536).",
+    )
+    parser.add_argument(
         "--proxy-only", action="store_true",
         help="Only keep events whose source is proxy.",
     )
@@ -250,6 +254,8 @@ def _run_server(argv):
 
     if args.max_body <= 0:
         parser.error("--max-body must be greater than 0")
+    if args.max_resp_body < 0:
+        parser.error("--max-resp-body must be 0 or greater")
     # --learn accepted; positional learning is intentionally inactive by default.
 
     try:
@@ -280,7 +286,7 @@ def _run_server(argv):
     else:
         state = GroupingState()
     lock = threading.Lock()
-    writer = EventWriter(args.out)
+    writer = EventWriter(args.out, max_resp_body=args.max_resp_body)
     request_writer = RequestWriter(args.out)
     status_store = StatusStore(args.out + ".status.csv")
     stats = {"received": 0, "matched": 0}
@@ -360,6 +366,19 @@ def _run_server(argv):
             if isinstance(body, str) and args.max_body > 0:
                 if len(body.encode("utf-8", "ignore")) > args.max_body:
                     body = None
+            resp_body = event.get("resp_body")
+            if resp_body is not None and not isinstance(resp_body, str):
+                resp_body = None
+            if isinstance(resp_body, str) and args.max_resp_body >= 0:
+                encoded = resp_body.encode("utf-8", "ignore")
+                limit = args.max_resp_body
+                if limit == 0:
+                    resp_body = ""
+                elif len(encoded) > limit:
+                    resp_body = encoded[:limit].decode("utf-8", "ignore")
+            resp_content_type = event.get("resp_content_type")
+            if not isinstance(resp_content_type, str):
+                resp_content_type = ""
 
             try:
                 result = match_event(url, body, seed_store)
@@ -396,6 +415,8 @@ def _run_server(argv):
                 "resp_len": resp_len,
                 "source": source,
                 "content_type": content_type,
+                "resp_content_type": resp_content_type,
+                "resp_body": resp_body,
                 "id_location": result.id_location,
                 "locations": locs_text,
                 "template": result.template,

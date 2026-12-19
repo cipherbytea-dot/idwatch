@@ -1,4 +1,9 @@
-"""Textual screens: Endpoints, Coverage, Events, Sitemap, Help."""
+"""Textual screens: Endpoints, Coverage, Events, Sitemap, Compare, Help."""
+import json
+import os
+
+from rich.console import Group as RichGroup
+from rich.syntax import Syntax
 from rich.text import Text
 from textual.app import ComposeResult
 from textual.binding import Binding
@@ -10,7 +15,7 @@ from textual.widgets.option_list import Option
 from ..sitemap import build_tree, total_counts, total_nodes
 from ..status import STATUS_VALUES
 from . import actions
-from .themes import ACCENT
+from .themes import ACCENT, DIMMED, SEED_MATCH, TEXT
 from .widgets import (
     BolaTable, DetailPanel, EventLog, FooterBar, SeedPanel, SessionHeader,
     SitemapPanel, _fit, legend_text, title_text,
@@ -695,7 +700,7 @@ class _BaseScreen(Screen):
 class EndpointsScreen(_BaseScreen):
     SCREEN_LABEL = "Endpoints"
     LEGEND = [
-        ("1-4/?", "screens"), ("/", "filter"), ("x", "status"),
+        ("1-5/?", "screens"), ("/", "filter"), ("x", "status"),
         ("enter", "detail"), ("ctrl+d", "clear"), ("n", "notes"),
         ("u", "TODO"), ("m", "method"), ("t", "tag"), ("c", "url"),
         ("C", "body"), ("q", "quit"),
@@ -806,6 +811,21 @@ class EndpointsScreen(_BaseScreen):
     def action_run_autorize(self):
         self.app.run_autorize_background()
 
+    def _move_selection(self, delta):
+        if not self._findings:
+            return
+        table = self.query_one("#compare-table", DataTable)
+        current = table.cursor_row if table.cursor_row is not None else 0
+        row = max(0, min(len(self._findings) - 1, current + delta))
+        table.move_cursor(row=row, animate=False)
+        self._show_selected()
+
+    def action_cursor_down(self):
+        self._move_selection(1)
+
+    def action_cursor_up(self):
+        self._move_selection(-1)
+
     def action_open_filter(self):
         box = self.query_one("#filter", Input)
         box.add_class("visible")
@@ -898,7 +918,7 @@ class EndpointsScreen(_BaseScreen):
 class CoverageScreen(_BaseScreen):
     SCREEN_LABEL = "Coverage"
     LEGEND = [
-        ("1-4/?", "screens"), ("\u2191\u2193", "seed"),
+        ("1-5/?", "screens"), ("\u2191\u2193", "seed"),
         ("enter", "expand"), ("c", "copy"), ("q", "quit"),
     ]
     BINDINGS = [
@@ -950,7 +970,7 @@ class CoverageScreen(_BaseScreen):
 class SitemapScreen(_BaseScreen):
     SCREEN_LABEL = "Sitemap"
     LEGEND = [
-        ("1-4/?", "screens"), ("\u2191\u2193", "move"),
+        ("1-5/?", "screens"), ("\u2191\u2193", "move"),
         ("enter", "toggle"), ("g", "goto endpoints"), ("q", "quit"),
     ]
     BINDINGS = [
@@ -1006,10 +1026,354 @@ class SitemapScreen(_BaseScreen):
         self.app.action_goto_endpoints_prefix(prefix)
 
 
+def _pretty_body_text(value):
+    if value is None:
+        return ""
+    text = str(value)
+    if not text.strip():
+        return ""
+    try:
+        return json.dumps(json.loads(text), indent=2, ensure_ascii=False)
+    except (ValueError, TypeError, RecursionError):
+        return text
+
+
+def _is_json_body(value):
+    if not isinstance(value, str) or not value.strip():
+        return False
+    try:
+        json.loads(value)
+        return True
+    except (ValueError, TypeError, RecursionError):
+        return False
+
+
+def _headers_block(headers):
+    if not isinstance(headers, dict) or not headers:
+        return "(none)"
+    return "\n".join(f"{name}: {value}" for name, value in headers.items())
+
+
+def _body_widget(value, label="body"):
+    pretty = _pretty_body_text(value)
+    if not pretty:
+        return Text(f"{label}: (empty)", style=DIMMED)
+    if _is_json_body(value):
+        return RichGroup(
+            Text(f"{label}:", style=DIMMED),
+            Syntax(pretty, "json", theme="monokai", word_wrap=True),
+        )
+    return RichGroup(
+        Text(f"{label}:", style=DIMMED),
+        Text(pretty, style=TEXT),
+    )
+
+
+def _compare_label(item):
+    comparison = item.get("body_comparison") or {}
+    if not isinstance(comparison, dict) or not comparison:
+        return "-"
+    if not comparison.get("attacker_available", True):
+        return "ERROR"
+    if comparison.get("format") == "unavailable":
+        return "unavailable"
+    if comparison.get("equal"):
+        return "same"
+    if comparison.get("attacker_empty"):
+        return "attacker-empty"
+    if comparison.get("baseline_empty"):
+        return "baseline-empty"
+    if comparison.get("format") == "json":
+        return "json-diff"
+    return "text-diff"
+
+
+class CompareScreen(_BaseScreen):
+    """Side-by-side baseline vs attacker request/response comparison (key 5)."""
+
+    SCREEN_LABEL = "Compare"
+    LEGEND = [
+        ("1-5/?", "screens"), ("/", "filter"), ("j/k", "finding"),
+        ("c", "copy json"), ("q", "quit"),
+    ]
+    BINDINGS = [
+        Binding("slash", "open_filter", "Filter", show=False),
+        Binding("f", "open_filter", "Filter", show=False),
+        Binding("escape", "close_filter", "Close filter", show=False),
+        Binding("j", "cursor_down", "Next finding", show=False),
+        Binding("k", "cursor_up", "Previous finding", show=False),
+        Binding("c", "copy_finding", "Copy finding JSON", show=False),
+    ]
+
+    def __init__(self):
+        super().__init__()
+        self.filter_text = ""
+        self._sig = None
+        self._findings = []
+        self._all_findings = []
+
+    def compose_body(self):
+        yield DataTable(id="compare-table")
+        with Horizontal(id="compare-panes"):
+            with VerticalScroll(classes="compare-pane"):
+                yield Static("", id="compare-baseline")
+            with VerticalScroll(classes="compare-pane"):
+                yield Static("", id="compare-attacker")
+        yield Static("", id="compare-diff")
+        yield Input(placeholder="filter findings (method/template/profile/body)...", id="filter")
+
+    def panel_title(self):
+        return title_text("Compare", "all", 0)
+
+    def on_mount(self):
+        table = self.query_one("#compare-table", DataTable)
+        table.cursor_type = "row"
+        table.add_columns("#", "Method", "Template", "Profile", "Base", "Atk", "Body")
+        self.refresh_from_source(force=True)
+        table.focus()
+
+    def _source_signature(self):
+        path = ""
+        try:
+            path = _source(self).get_findings_json_path()
+            stat = os.stat(path)
+            return (path, stat.st_mtime_ns, stat.st_size)
+        except Exception:
+            return (path, 0, 0)
+
+    def _matching(self, findings):
+        if not self.filter_text:
+            return list(findings)
+        needle = self.filter_text.lower()
+        out = []
+        for item in findings:
+            comparison = item.get("body_comparison") or {}
+            label = _compare_label(item)
+            aliases = [label]
+            if isinstance(comparison, dict):
+                if comparison.get("equal"):
+                    aliases.append("equal same")
+                elif comparison.get("attacker_empty"):
+                    aliases.append("different diff attacker-empty")
+                elif comparison.get("baseline_empty"):
+                    aliases.append("different diff baseline-empty")
+                elif comparison.get("format") == "json":
+                    aliases.append("different diff json-diff")
+                elif comparison:
+                    aliases.append("different diff text-diff")
+            haystack = " ".join([
+                str(item.get("method", "")),
+                str(item.get("template", "")),
+                str(item.get("profile", "")),
+                str(item.get("url", "")),
+                label,
+                " ".join(aliases),
+                str(item.get("baseline_resp_body") or "")[:2000],
+                str(item.get("attacker_resp_body") or "")[:2000],
+            ]).lower()
+            if needle in haystack:
+                out.append(item)
+        return out
+
+    def _selected_key(self):
+        table = self.query_one("#compare-table", DataTable)
+        if table.row_count and 0 <= table.cursor_row < len(self._findings):
+            item = self._findings[table.cursor_row]
+            return (
+                item.get("method", ""), item.get("template", ""),
+                item.get("profile", ""), item.get("url", ""),
+            )
+        return None
+
+    def refresh_from_source(self, force=False):
+        self.refresh_status()
+        sig = (self._source_signature(), self.filter_text)
+        if not force and sig == self._sig:
+            return
+        self._sig = sig
+        try:
+            all_findings = _source(self).load_findings()
+        except Exception:
+            all_findings = []
+        self._all_findings = all_findings
+        self._findings = self._matching(all_findings)
+        previous = self._selected_key()
+        table = self.query_one("#compare-table", DataTable)
+        table.clear()
+        restore_row = None
+        for index, item in enumerate(self._findings):
+            key = (
+                item.get("method", ""), item.get("template", ""),
+                item.get("profile", ""), item.get("url", ""),
+            )
+            if key == previous:
+                restore_row = index
+            table.add_row(
+                str(index + 1),
+                Text(str(item.get("method", "") or ""), style=f"bold {ACCENT}"),
+                Text(_fit(str(item.get("template", "") or ""), 52), style=TEXT),
+                Text(_fit(str(item.get("profile", "") or ""), 18), style=SEED_MATCH),
+                Text(str(item.get("baseline_http_status", "") if item.get("baseline_http_status") is not None else ""), style=TEXT),
+                Text(str(item.get("attacker_http_status", "") if item.get("attacker_http_status") is not None else ""), style=TEXT),
+                Text(_compare_label(item), style=TEXT),
+                height=1,
+            )
+        if self._findings:
+            row = restore_row if restore_row is not None else 0
+            table.move_cursor(row=min(row, len(self._findings) - 1), animate=False)
+        self._show_selected()
+        info = _fit(self.filter_text, 24) if self.filter_text else "all"
+        self._set_title(title_text("Compare", info, len(self._findings)))
+        self._set_footer(
+            f"Viewing {len(self._findings)}/{len(all_findings)} findings "
+            f"\u00b7 key 5"
+        )
+
+    def _selected_finding(self):
+        if not self._findings:
+            return None
+        table = self.query_one("#compare-table", DataTable)
+        row = table.cursor_row
+        if row is None or row < 0 or row >= len(self._findings):
+            return None
+        return self._findings[row]
+
+    def _pane_parts(self, item, side):
+        if side == "baseline":
+            title = "BASELINE (victim capture)"
+            status = item.get("baseline_http_status")
+            headers = item.get("baseline_request_headers")
+            req_body = item.get("baseline_request_body")
+            resp_body = item.get("baseline_resp_body")
+            ctype = item.get("baseline_resp_content_type")
+            truncated = False
+        else:
+            title = "ATTACKER (replay)"
+            status = item.get("attacker_http_status")
+            headers = item.get("attacker_request_headers")
+            req_body = item.get("attacker_request_body")
+            resp_body = item.get("attacker_resp_body")
+            ctype = item.get("attacker_resp_content_type")
+            truncated = bool(item.get("attacker_resp_truncated"))
+        parts = [
+            Text(title, style=f"bold {ACCENT}"),
+            Text(f"HTTP: {'' if status is None else status}  URL: {item.get('url', '')}", style=TEXT),
+        ]
+        if side == "attacker":
+            names = item.get("replaced_header_names") or []
+            parts.append(Text(
+                "replaced headers: " + (", ".join(str(x) for x in names) if names else "-"),
+                style=SEED_MATCH,
+            ))
+        parts.append(Text("Request headers:", style=DIMMED))
+        parts.append(Text(_headers_block(headers), style=TEXT))
+        parts.append(_body_widget(req_body, "Request body"))
+        parts.append(Text(
+            f"Response body (Content-Type: {ctype or '-'}"
+            + ("; truncated" if truncated else "") + "):",
+            style=DIMMED,
+        ))
+        if resp_body is None:
+            parts.append(Text("(capture tidak tersedia)", style=DIMMED))
+        else:
+            parts.append(_body_widget(resp_body, "body"))
+        error = item.get("error") or ""
+        if error:
+            parts.append(Text(f"ERROR: {error}", style="bold #f7768e"))
+        return RichGroup(*parts)
+
+    def _diff_text(self, item):
+        comparison = item.get("body_comparison") or {}
+        if not isinstance(comparison, dict) or not comparison:
+            return Text("Body comparison tidak tersedia.", style=DIMMED)
+        label = _compare_label(item)
+        label_style = "#9ece6a" if comparison.get("equal") else "#e0af68"
+        if not comparison.get("attacker_available", True):
+            label_style = "#f7768e"
+        parts = [
+            Text(f"BODY COMPARISON: {label}", style=f"bold {label_style}"),
+            Text(
+                f"format={comparison.get('format', '')}  "
+                f"equal={comparison.get('equal', '')}  "
+                f"baseline_len={comparison.get('baseline_len', '')}  "
+                f"attacker_len={comparison.get('attacker_len', '')}",
+                style=TEXT,
+            ),
+            Text(
+                f"baseline_empty={comparison.get('baseline_empty', '')}  "
+                f"attacker_empty={comparison.get('attacker_empty', '')}"
+                + ("  diff_truncated=True" if comparison.get("diff_truncated") else ""),
+                style=TEXT,
+            ),
+        ]
+        diff = comparison.get("diff") or []
+        if diff:
+            parts.append(Text("JSON diff (added=hijau, removed=merah, changed=kuning):", style=DIMMED))
+            colors = {"added": "#9ece6a", "removed": "#f7768e", "changed": "#e0af68"}
+            for entry in diff:
+                if not isinstance(entry, dict):
+                    parts.append(Text(str(entry), style=TEXT))
+                    continue
+                kind = str(entry.get("kind", ""))
+                color = colors.get(kind, TEXT)
+                parts.append(Text(json.dumps(entry, ensure_ascii=False), style=color))
+        return RichGroup(*parts)
+
+    def _show_selected(self):
+        item = self._selected_finding()
+        left = self.query_one("#compare-baseline", Static)
+        right = self.query_one("#compare-attacker", Static)
+        diff = self.query_one("#compare-diff", Static)
+        if item is None:
+            hint = (
+                "Belum ada findings. Isi profiles lalu tekan Shift+A di Endpoints "
+                "untuk menjalankan autorize."
+            )
+            left.update(Text(hint, style=DIMMED))
+            right.update(Text("", style=TEXT))
+            diff.update(Text("", style=TEXT))
+            return
+        left.update(self._pane_parts(item, "baseline"))
+        right.update(self._pane_parts(item, "attacker"))
+        diff.update(self._diff_text(item))
+
+    def on_data_table_row_highlighted(self, event: DataTable.RowHighlighted):
+        self._show_selected()
+
+    def action_open_filter(self):
+        box = self.query_one("#filter", Input)
+        box.add_class("visible")
+        box.focus()
+
+    def action_close_filter(self):
+        box = self.query_one("#filter", Input)
+        if box.has_class("visible"):
+            box.remove_class("visible")
+            self.query_one("#compare-table", DataTable).focus()
+            return
+        if self.filter_text:
+            self.filter_text = ""
+            self.refresh_from_source(force=True)
+            return
+        self.query_one("#compare-table", DataTable).focus()
+
+    def on_input_submitted(self, event: Input.Submitted):
+        self.filter_text = event.value.strip()
+        self.action_close_filter()
+        self.refresh_from_source(force=True)
+
+    def action_copy_finding(self):
+        item = self._selected_finding()
+        if item is None:
+            return
+        self.app.copy_to_clipboard(json.dumps(item, indent=2, ensure_ascii=False))
+        self.notify("finding JSON copied")
+
+
 class EventsScreen(_BaseScreen):
     SCREEN_LABEL = "Events"
     LEGEND = [
-        ("1-4/?", "screens"), ("f", "follow"), ("/", "filter"),
+        ("1-5/?", "screens"), ("f", "follow"), ("/", "filter"),
         ("ctrl+d", "clear"), ("c", "copy"), ("q", "quit"),
     ]
     BINDINGS = [
@@ -1113,6 +1477,7 @@ HELP_TEXT = """\
 [bold]Global[/]
   1  Endpoints screen        2  Coverage screen
   3  Events screen           4  Sitemap screen
+  5  Compare screen (side-by-side baseline vs attacker bodies)
   ?  This help              q  Quit (writes report)
   ctrl+c  Force quit        r  Refresh data
   i  Tambah seed (modal)    o  Kelola scope (overlay)
@@ -1190,6 +1555,14 @@ HELP_TEXT = """\
   Hitungan per cabang = rollup subtree: endpoints (jumlah baris worklist),
   todo/tested/vuln/safe/skip. Node dengan vuln>0 diberi aksen merah.
 
+[bold]Compare (key 5)[/]
+  Side-by-side baseline (victim capture) vs attacker (replay) untuk finding
+  autorize: request headers/body, response body, dan body comparison JSON.
+  \u2191/\u2193 atau j/k  pilih finding      / atau f  filter findings
+  c  Copy finding JSON            esc  tutup filter
+  Kolom Body: same/different/attacker-empty/baseline-empty/json-diff/
+  text-diff/unavailable/ERROR. Tidak ada verdict otomatis.
+
 [bold]Display[/]
   Tabel memakai satu baris per item. Ukuran font terminal diatur di
   emulator terminal Anda (mis. Konsole: Ctrl+Shift++ atau pengaturan
@@ -1202,7 +1575,7 @@ HELP_TEXT = """\
 class HelpScreen(_BaseScreen):
     SCREEN_LABEL = "Help"
     LEGEND = [
-        ("1-4/?", "screens"), ("esc/q", "back"),
+        ("1-5/?", "screens"), ("esc/q", "back"),
     ]
     BINDINGS = [
         Binding("escape", "back", "Back", show=False),

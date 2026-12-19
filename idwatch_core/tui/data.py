@@ -5,6 +5,7 @@ Traffic/report files are never written from here. Permitted runtime writes:
 - seed additions to the configured ids-file (TUI key i)
 - scope list persistence to BASE.scope.txt (TUI key o)
 """
+import json
 import os
 from collections import deque
 
@@ -201,6 +202,25 @@ class TUIDataSource:
     def get_findings_path(self):
         """HTML findings report path shown in the completion notification."""
         return self._target_sibling("findings.html")
+
+    def get_findings_json_path(self):
+        """JSON findings consumed by the Compare screen (key 5)."""
+        return self._target_sibling("findings.json")
+
+    def load_findings(self):
+        """Read findings.json written by autorize; return [] when absent."""
+        path = self.get_findings_json_path()
+        if not os.path.exists(path):
+            return []
+        try:
+            with open(path, "r", encoding="utf-8") as fh:
+                data = json.load(fh)
+        except (OSError, ValueError):
+            return []
+        findings = data.get("findings") if isinstance(data, dict) else None
+        if not isinstance(findings, list):
+            return []
+        return [item for item in findings if isinstance(item, dict)]
 
     def get_autorize_log_path(self):
         """Stdout/stderr capture path for background autorize runs."""
