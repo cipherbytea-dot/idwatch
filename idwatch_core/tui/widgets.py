@@ -11,7 +11,7 @@ from textual.widgets import DataTable, Static, Tree
 from ..status import STATUS_VALUES
 from .themes import (
     ACCENT, DIMMED, ERROR, SEED_MATCH, STATUS_STYLE, TEXT,
-    method_color, method_text, status_text,
+    http_status_text, method_color, method_text, status_text,
 )
 
 MAX_JSON_DISPLAY = 4000
@@ -150,7 +150,7 @@ class BolaTable(DataTable):
         self._last_width = 0
 
     def on_mount(self):
-        self.add_columns("#", "Method", "Path", "Loc", "Seeds", "Status")
+        self.add_columns("#", "Method", "Path", "Loc", "Seeds", "HTTP")
 
     def on_resize(self, event):
         width = self.size.width
@@ -196,7 +196,7 @@ class BolaTable(DataTable):
                 width = 100
         seeds_width = 12 if width >= 110 else 10
         # 6 columns * (2*cell_padding=2) = 12; fixed content #, method, loc,
-        # status ~22; keep 2 cells spare for border/scrollbar.
+        # http ~6; keep 2 cells spare for border/scrollbar.
         path_width = max(12, min(width - 34 - seeds_width, 140))
 
         counts = {}
@@ -231,7 +231,7 @@ class BolaTable(DataTable):
                 Text(_fit(g.template or "", path_width), style=TEXT),
                 Text(g.id_location or "-", style=DIMMED),
                 Text(_fit(seeds, seeds_width), style=SEED_MATCH),
-                status_text(getattr(g, "status", "TODO")),
+                http_status_text(getattr(g, "http_status", "")),
                 height=1,
             )
             self.rows_meta.append(("group", g))

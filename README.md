@@ -135,7 +135,7 @@ request ke target.
 
 ```bash
 # Sesi 1: nama sesi otomatis dari host scope -> out/api.alpha.com/report
-./script.sh start --scope https://api.alpha.com --ids-file ids.txt
+./script.sh start --scope https://api.alpha.com
 
 # Sesi 2 dan seterusnya: lanjutkan sesi terakhir (default TUI)
 ./script.sh
@@ -164,15 +164,20 @@ Perilaku script:
   `--name`/`--out` lain, atau hapus file scope/sesi lama jika memang ingin reset.
 - `start` ulang dengan nama dan scope sama memperbarui konfigurasi sesi; events, worklist,
   status, dan sitemap target tersebut tetap kumulatif.
-- Seed dibaca dari `--ids-file` (default `ids.txt`) atau hasil tambah `i` di TUI; scope
-  ditambah/diedit/dihapus lewat `o` mengubah `BASE.scope.txt` target itu dan ikut persisten.
-- `--ids-file` boleh global atau per target (`--ids-file out/beta/ids.txt`); script tidak
-  menimpa file seed.
+- Seed dibaca dari `--ids-file` (default `<folder target>/ids.txt`, dibuat otomatis saat
+  `start`) atau hasil tambah `i` di TUI; scope ditambah/diedit/dihapus lewat `o` mengubah
+  `BASE.scope.txt` target itu dan ikut persisten.
+- `--ids-file` boleh override path (`--ids-file out/beta/ids.txt`); script tidak menimpa
+  isi file seed yang sudah ada.
+- `profiles.yaml` (kredensial attacker, dibaca autorize) juga per target
+  (`<folder target>/profiles.yaml`) dan dibuat otomatis saat `start`; override lewat
+  `--profiles-file PATH`.
 - `--no-tui` menjalankan mode CLI biasa untuk sesi itu tanpa mengubah konfigurasi tersimpan.
 
 Opsi `start`: `--scope VALUE` (boleh diulang), `--name NAMA`, `--out BASE`, `--ids-file PATH`,
-`--id [label=]VALUE`, `--include REGEX`, `--exclude REGEX`, `--port PORT`, `--max-body BYTES`,
-`--proxy-only`, `--learn`, `--no-tui`. Opsi lain di luar daftar ini ditolak dengan pesan error.
+`--profiles-file PATH`, `--id [label=]VALUE`, `--include REGEX`, `--exclude REGEX`,
+`--port PORT`, `--max-body BYTES`, `--proxy-only`, `--learn`, `--no-tui`. Opsi lain di luar
+daftar ini ditolak dengan pesan error.
 
 ---
 
@@ -207,7 +212,8 @@ Firefox → Burp Suite → Target
 |------|-----------|
 | `--scope` | Bisa diulang (OR). Domain (`vercel.com`) atau URL prefix (`https://vercel.com/api`). Di-union dengan `BASE.scope.txt` saat startup |
 | `--id` | Seed tambahan via flag, bisa diulang. Label opsional: `--id user_id=1042` → `{user_id}` |
-| `--ids-file` | File seed, satu ID per baris (opsional `label=nilai`), komentar `#`, hot-reload (default: `ids.txt`) |
+| `--ids-file` | File seed, satu ID per baris (opsional `label=nilai`), komentar `#`, hot-reload (default: `ids.txt` di folder `--out`) |
+| `--profiles-file` | File profil kredensial attacker untuk autorize (default: `profiles.yaml` di folder `--out`) |
 | `--out` | Base path output (default: `report`) → `BASE.events.csv`, `BASE.csv`, `BASE.xlsx`, `BASE.sitemap.csv` |
 | `--port` | Port ingest (default: 9000) |
 | `--max-body` | Max byte body JSON yang di-scan (default: 65536) |
@@ -248,9 +254,10 @@ Header menampilkan `mode`, `seeds`, `events`, `groups`, `scope`, dan baris progr
 `todo=N vuln=N safe=N tested=N skip=N`. Footer global selalu menampilkan
 `i:seed o:scope 4:Sitemap`.
 
-Tabel Endpoints: `#`, `Method`, `Path`, `Loc`, `Seeds`, `Status` — dikelompokkan per status
-(`TODO → VULN → SAFE → TESTED → SKIP`) dengan header `── STATUS (N) ──`. Di dalam tiap
-section, urutan method tetap (`DELETE → PUT → PATCH → POST → GET → HEAD → lainnya`).
+Tabel Endpoints: `#`, `Method`, `Path`, `Loc`, `Seeds`, `HTTP` — dikelompokkan per status
+tracking (`TODO → VULN → SAFE → TESTED → SKIP`) dengan header `── STATUS (N) ──`. Kolom
+`HTTP` adalah status code response baseline (victim). Di dalam tiap section, urutan method
+tetap (`DELETE → PUT → PATCH → POST → GET → HEAD → lainnya`).
 
 | Key | Aksi |
 |-----|------|
@@ -294,7 +301,8 @@ status/notes yang dimuat dari sidecar. File `BASE.events.csv`, `BASE.status.csv`
 tidak dihapus, dan report saat exit tetap memuat seluruh worklist.
 
 **Seed & scope saat runtime:**
-- `i` menambah seed ke memori dan append ke ids-file (`--ids-file`, default `ids.txt`).
+- `i` menambah seed ke memori dan append ke ids-file (`--ids-file`, default `ids.txt`
+  di folder `--out`).
   Seed baru berlaku mulai traffic berikutnya; traffic lama tidak di-scan ulang.
 - `o` menambah/mengedit/menghapus scope aktif. Scope yang ditambah atau diedit ditulis ke
   `BASE.scope.txt`; scope dari `--scope` yang diedit menjadi entri file. Menghapus scope tidak

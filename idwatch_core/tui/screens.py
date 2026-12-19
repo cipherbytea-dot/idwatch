@@ -803,8 +803,9 @@ HELP_TEXT = """\
   c  Copy example_url      C  Copy example_body
   ctrl+d  Clear history TUI (konfirmasi; CSV/sidecar tidak dihapus)
 
-  Tabel dikelompokkan per status (atas \u2192 bawah):
-  TODO, VULN, SAFE, TESTED, SKIP.
+  Tabel dikelompokkan per status tracking (atas \u2192 bawah):
+  TODO, VULN, SAFE, TESTED, SKIP. Kolom terakhir \u201cHTTP\u201d menunjukkan
+  status code response baseline (victim), bukan status tracking.
 
 [bold]Workflow[/]
   1. Test the candidate manually in Burp Repeater (tool stays passive).

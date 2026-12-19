@@ -15,13 +15,15 @@ VIEWER = "viewer"
 
 class TUIDataSource:
     def __init__(self, mode, state, seed_store=None, scopes=None, max_events=2000,
-                 status_store=None, scope_store=None, ids_file="ids.txt"):
+                 status_store=None, scope_store=None, ids_file="ids.txt",
+                 profiles_file="profiles.yaml"):
         self.mode = mode
         self.state = state
         self.seed_store = seed_store
         self.scopes = list(scopes or [])
         self.scope_store = scope_store
         self.ids_file = ids_file
+        self.profiles_file = profiles_file
         self.status_store = status_store
         self._events = deque(maxlen=max_events)
         # None means show all groups. After a TUI history clear this becomes a

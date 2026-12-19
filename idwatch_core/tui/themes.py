@@ -67,4 +67,24 @@ def status_text(status):
     return Text(value, style=STATUS_STYLE.get(value, DIMMED))
 
 
+def http_status_text(status):
+    """Colored HTTP response code (baseline) for the Endpoints table."""
+    raw = "" if status is None else str(status).strip()
+    if not raw:
+        return Text("-", style=DIMMED)
+    try:
+        code = int(raw)
+    except ValueError:
+        return Text(raw, style=DIMMED)
+    if 200 <= code < 300:
+        style = SUCCESS
+    elif 300 <= code < 400:
+        style = WARNING
+    elif code >= 400:
+        style = ERROR
+    else:
+        style = DIMMED
+    return Text(raw, style=style)
+
+
 

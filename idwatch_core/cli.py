@@ -19,6 +19,12 @@ from .status import StatusStore
 from .utils import MAX_BODY_DEFAULT, now_iso
 
 
+def _sibling_path(base, filename):
+    """Default file beside the report base (i.e. inside the target folder)."""
+    parent = os.path.dirname(base)
+    return os.path.join(parent, filename) if parent else filename
+
+
 def _build_main_parser():
     parser = argparse.ArgumentParser(
         prog="idwatch.py",
@@ -42,8 +48,18 @@ def _build_main_parser():
     parser.add_argument("--include", metavar="REGEX", help="Keep only paths matching REGEX.")
     parser.add_argument("--exclude", metavar="REGEX", help="Drop paths matching REGEX.")
     parser.add_argument(
-        "--ids-file", default="ids.txt", metavar="PATH",
-        help="Seed file, one full ID per line, hot-reloaded (default: ids.txt).",
+        "--ids-file", default=None, metavar="PATH",
+        help=(
+            "Seed file, one full ID per line, hot-reloaded "
+            "(default: ids.txt beside --out)."
+        ),
+    )
+    parser.add_argument(
+        "--profiles-file", default=None, metavar="PATH",
+        help=(
+            "Attacker credential profiles for autorize (default: "
+            "profiles.yaml beside --out)."
+        ),
     )
     parser.add_argument(
         "--id", action="append", default=[], metavar="[label=]VALUE",
@@ -168,11 +184,17 @@ def _run_tui_viewer(argv):
         help="Output base path to read (default: report).",
     )
     parser.add_argument(
-        "--ids-file", default="ids.txt", metavar="PATH",
-        help="Seed file written by TUI seed edits (default: ids.txt).",
+        "--ids-file", default=None, metavar="PATH",
+        help="Seed file written by TUI seed edits (default: ids.txt beside --out).",
+    )
+    parser.add_argument(
+        "--profiles-file", default=None, metavar="PATH",
+        help="Attacker credential profiles file (default: profiles.yaml beside --out).",
     )
     args = parser.parse_args(argv)
     base = args.out
+    ids_file = args.ids_file or _sibling_path(base, "ids.txt")
+    profiles_file = args.profiles_file or _sibling_path(base, "profiles.yaml")
     events_path = base + ".events.csv"
     if not os.path.exists(events_path):
         print(f"[error] {events_path} not found", file=sys.stderr)
@@ -192,13 +214,14 @@ def _run_tui_viewer(argv):
     state = _state_from_rows(rows)
     status_store = StatusStore(base + ".status.csv")
     status_store.merge_into_groups(state.groups.values())
-    seed_store = SeedStore(args.ids_file, [])
+    seed_store = SeedStore(ids_file, [])
     scope_store = ScopeStore(
         base, [], warn=lambda msg: print(f"[warn] {msg}", file=sys.stderr)
     )
     source = TUIDataSource(
         VIEWER, state, seed_store=seed_store, scope_store=scope_store,
-        ids_file=args.ids_file, status_store=status_store,
+        ids_file=ids_file, profiles_file=profiles_file,
+        status_store=status_store,
     )
     for row in rows:
         seeds = row.get("matched_seed") or ""
@@ -246,7 +269,9 @@ def _run_server(argv):
     except re.error as exc:
         parser.error(f"invalid regex: {exc}")
 
-    seed_store = SeedStore(args.ids_file, args.id)
+    ids_file = args.ids_file or _sibling_path(args.out, "ids.txt")
+    profiles_file = args.profiles_file or _sibling_path(args.out, "profiles.yaml")
+    seed_store = SeedStore(ids_file, args.id)
     events_path = args.out + ".events.csv"
     if os.path.exists(events_path):
         existing_rows = read_events(events_path)
@@ -266,7 +291,8 @@ def _run_server(argv):
         from .tui.data import LIVE, TUIDataSource
         tui_source = TUIDataSource(
             LIVE, state, seed_store=seed_store, scope_store=scope_store,
-            ids_file=args.ids_file, status_store=status_store,
+            ids_file=ids_file, profiles_file=profiles_file,
+            status_store=status_store,
         )
 
     def process(event):

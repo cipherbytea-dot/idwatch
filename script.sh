@@ -36,7 +36,8 @@ Opsi umum:
 
 Opsi start (diteruskan ke idwatch.py dan disimpan):
   --scope VALUE        Scope target (wajib untuk sesi baru; boleh diulang)
-  --ids-file PATH      File seed (default: ids.txt)
+  --ids-file PATH      File seed (default: <folder target>/ids.txt)
+  --profiles-file PATH File kredensial attacker (default: <folder target>/profiles.yaml)
   --id [label=]VALUE   Seed tambahan (boleh diulang)
   --include REGEX      Filter path yang dipertahankan
   --exclude REGEX      Filter path yang dibuang
@@ -55,9 +56,33 @@ Contoh:
 
 Catatan:
   - Scope dari "start --scope ..." disimpan ke BASE.scope.txt milik target itu.
+  - ids.txt dan profiles.yaml disimpan di folder target (bukan root proyek).
   - Seed di ids-file dan status/events/worklist otomatis dipakai ulang saat resume.
   - Target beda memakai folder sesi berbeda; tidak saling menimpa.
 EOF
+}
+
+ensure_profiles_file() {
+  local path="$1"
+  [ -e "$path" ] && return 0
+  mkdir -p -- "$(dirname -- "$path")"
+  cat > "$path" <<'YAML'
+# Attacker credential profiles (autorize). Edit via idwatch TUI: key A.
+# Satu profil = headers dict; key = nama header Burp, value = nilai mentah.
+profiles: []
+YAML
+}
+
+ensure_ids_file() {
+  local path="$1" allow_legacy="$2"
+  [ -e "$path" ] && return 0
+  mkdir -p -- "$(dirname -- "$path")"
+  if [ "$allow_legacy" -eq 1 ] && [ -f "ids.txt" ]; then
+    cp -- "ids.txt" "$path"
+    info "migrasi seed: ids.txt -> $path"
+  else
+    : > "$path"
+  fi
 }
 
 trim_value() {
@@ -139,7 +164,7 @@ run_idwatch() {
 }
 
 cmd_start() {
-  local name="" base="" no_tui=0 ids_file="ids.txt"
+  local name="" base="" no_tui=0 ids_file="" profiles_file=""
   local -a raw_scopes=() scopes=() extra_args=()
 
   while [ $# -gt 0 ]; do
@@ -196,6 +221,17 @@ cmd_start() {
       --ids-file=*)
         ids_file="${1#*=}"
         [ -n "$ids_file" ] || die "--ids-file tidak boleh kosong"
+        shift
+        ;;
+      --profiles-file)
+        [ $# -ge 2 ] || die "opsi --profiles-file butuh nilai"
+        profiles_file="$2"
+        [ -n "$profiles_file" ] || die "--profiles-file tidak boleh kosong"
+        shift 2
+        ;;
+      --profiles-file=*)
+        profiles_file="${1#*=}"
+        [ -n "$profiles_file" ] || die "--profiles-file tidak boleh kosong"
         shift
         ;;
       --id)
@@ -343,7 +379,21 @@ cmd_start() {
     fi
   fi
 
-  local -a replay_args=(--out "$base" --ids-file "$ids_file")
+  local target_dir
+  target_dir="$(dirname -- "$base")"
+  [ -n "$target_dir" ] || target_dir="."
+  if [ -z "$ids_file" ]; then
+    ids_file="${target_dir}/ids.txt"
+  fi
+  if [ -z "$profiles_file" ]; then
+    profiles_file="${target_dir}/profiles.yaml"
+  fi
+  ensure_ids_file "$ids_file" 0
+  ensure_profiles_file "$profiles_file"
+
+  local -a replay_args=(
+    --out "$base" --ids-file "$ids_file" --profiles-file "$profiles_file"
+  )
   if [ ${#extra_args[@]} -gt 0 ]; then
     replay_args+=("${extra_args[@]}")
   fi
@@ -441,6 +491,44 @@ cmd_resume() {
   if [ ${#replay_args[@]} -eq 0 ]; then
     die "state sesi kosong/rusak: $state_file"
   fi
+
+  # Migrasi sesi lama: --ids-file ids.txt (root) -> <folder target>/ids.txt.
+  local target_dir ids_path profiles_path ids_used profiles_used
+  target_dir="$(dirname -- "$base")"
+  [ -n "$target_dir" ] || target_dir="."
+  ids_path="${target_dir}/ids.txt"
+  profiles_path="${target_dir}/profiles.yaml"
+  ids_used="$ids_path"
+  profiles_used="$profiles_path"
+  local have_profiles=0 i next
+  for ((i = 0; i < ${#replay_args[@]}; i++)); do
+    case "${replay_args[$i]}" in
+      --ids-file)
+        if [ $((i + 1)) -lt ${#replay_args[@]} ]; then
+          next="${replay_args[$((i + 1))]}"
+          if [ "$next" = "ids.txt" ]; then
+            replay_args[$((i + 1))]="$ids_path"
+            next="$ids_path"
+          fi
+          ids_used="$next"
+        fi
+        ;;
+      --profiles-file)
+        have_profiles=1
+        if [ $((i + 1)) -lt ${#replay_args[@]} ]; then
+          profiles_used="${replay_args[$((i + 1))]}"
+        fi
+        ;;
+    esac
+  done
+  if [ "$have_profiles" -eq 0 ]; then
+    replay_args+=(--profiles-file "$profiles_path")
+  fi
+  local legacy_ids=0
+  [ "$ids_used" = "$ids_path" ] && legacy_ids=1
+  ensure_ids_file "$ids_used" "$legacy_ids"
+  ensure_profiles_file "$profiles_used"
+  write_session_state "$base" "${replay_args[@]}"
 
   mkdir -p -- "$(dirname -- "$LAST_FILE")"
   printf '%s\n' "$base" > "${LAST_FILE}.tmp.$$"
