@@ -221,6 +221,7 @@ def _run_tui_viewer(argv):
     source = TUIDataSource(
         VIEWER, state, seed_store=seed_store, scope_store=scope_store,
         ids_file=ids_file, profiles_file=profiles_file,
+        worklist_path=base + ".csv",
         status_store=status_store,
     )
     for row in rows:
@@ -292,6 +293,7 @@ def _run_server(argv):
         tui_source = TUIDataSource(
             LIVE, state, seed_store=seed_store, scope_store=scope_store,
             ids_file=ids_file, profiles_file=profiles_file,
+            worklist_path=args.out + ".csv",
             status_store=status_store,
         )
 

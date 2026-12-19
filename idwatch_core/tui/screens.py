@@ -712,6 +712,8 @@ class EndpointsScreen(_BaseScreen):
         Binding("C", "copy_body", "Copy body", show=False),
         Binding("shift+c", "copy_body", "Copy body", show=False),
         Binding("escape", "close_filter", "Close filter", show=False),
+        Binding("A", "run_autorize", "Autorize", show=False),
+        Binding("shift+a", "run_autorize", "Autorize", show=False),
     ]
 
     def __init__(self):
@@ -800,6 +802,9 @@ class EndpointsScreen(_BaseScreen):
 
     def action_clear_history(self):
         _confirm_clear_history(self)
+
+    def action_run_autorize(self):
+        self.app.run_autorize_background()
 
     def action_open_filter(self):
         box = self.query_one("#filter", Input)
@@ -1111,10 +1116,13 @@ HELP_TEXT = """\
   ?  This help              q  Quit (writes report)
   ctrl+c  Force quit        r  Refresh data
   i  Tambah seed (modal)    o  Kelola scope (overlay)
-  A  Kelola attacker profiles (modal, kredensial untuk autorize)
+  a  Kelola attacker profiles (modal, kredensial untuk autorize)
+  A  Jalankan autorize background (hanya di screen Endpoints)
 
 [bold]Attacker Profiles (autorize)[/]
-  A  Buka modal daftar profil attacker (out/<target>/profiles.yaml).
+  a  Buka modal daftar profil attacker (out/<target>/profiles.yaml).
+     Di screen Endpoints pakai huruf kecil `a` karena Shift+A menjalankan
+     autorize.
      n  profil baru   e  edit   d  hapus (konfirmasi)   enter  detail
      esc  tutup
   Editor profil: isi Profile name + baris Key/Value (nama header persis
@@ -1144,6 +1152,10 @@ HELP_TEXT = """\
   n  Edit notes            u  Toggle "only TODO" filter
   c  Copy example_url      C  Copy example_body
   ctrl+d  Clear history TUI (konfirmasi; CSV/sidecar tidak dihapus)
+  Shift+A  Jalankan autorize background untuk semua worklist target.
+     Status muncul di notifikasi: "Autorize started" lalu
+     "Findings ready: <folder target>/findings.html" (log: findings.log).
+     Tidak ada verdict otomatis; bandingkan HTTP code baseline vs attacker.
 
   Tabel dikelompokkan per status tracking (atas \u2192 bawah):
   TODO, VULN, SAFE, TESTED, SKIP. Kolom terakhir \u201cHTTP\u201d menunjukkan

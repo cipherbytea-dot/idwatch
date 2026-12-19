@@ -1,4 +1,9 @@
 """Main Textual application for idwatch."""
+import os
+import subprocess
+import sys
+import threading
+
 from textual.app import App
 from textual.binding import Binding
 from textual.screen import ModalScreen
@@ -253,6 +258,7 @@ class IdWatchApp(App):
         super().__init__()
         self.source = source
         self.endpoint_prefix = ""
+        self._autorize_proc = None
 
     def on_mount(self):
         self.register_theme(IDWATCH_THEME)
@@ -371,6 +377,95 @@ class IdWatchApp(App):
         if self._blocked_for_edit_key():
             return
         self.push_screen(AttackerProfileModal())
+
+    # --- background autorize launch (Endpoints Shift+A) --------------------
+
+    def run_autorize_background(self):
+        """Launch autorize subprocess without blocking the TUI."""
+        if self._blocked_for_edit_key():
+            return
+        if self._autorize_proc is not None and self._autorize_proc.poll() is None:
+            self.notify("autorize masih berjalan", severity="warning")
+            return
+        get_worklist = getattr(self.source, "get_worklist_path", None)
+        get_profiles = getattr(self.source, "get_profiles_path", None)
+        get_findings = getattr(self.source, "get_findings_path", None)
+        get_base = getattr(self.source, "get_findings_base", None)
+        get_log = getattr(self.source, "get_autorize_log_path", None)
+        if not all((get_worklist, get_profiles, get_findings, get_base, get_log)):
+            self.notify("path autorize tidak tersedia", severity="error")
+            return
+        worklist = str(get_worklist())
+        profiles = str(get_profiles())
+        if not os.path.exists(worklist):
+            self.notify(
+                f"worklist belum ada: {worklist} (jalankan export dulu)",
+                severity="warning",
+            )
+            return
+        if not os.path.exists(profiles):
+            self.notify(
+                f"profiles belum ada: {profiles} (tekan a untuk mengisi)",
+                severity="warning",
+            )
+            return
+        findings_path = str(get_findings())
+        findings_base = str(get_base())
+        log_path = str(get_log())
+        try:
+            parent = os.path.dirname(os.path.abspath(log_path))
+            if parent:
+                os.makedirs(parent, exist_ok=True)
+            root = os.path.dirname(os.path.dirname(os.path.dirname(
+                os.path.abspath(__file__)
+            )))
+            cmd = [
+                sys.executable, "-m", "autorize.autorize",
+                "--worklist", worklist,
+                "--profiles", profiles,
+                "--out", findings_base,
+            ]
+            env = dict(os.environ)
+            env["PYTHONPATH"] = (
+                root + os.pathsep + env.get("PYTHONPATH", "")
+                if env.get("PYTHONPATH") else root
+            )
+            with open(log_path, "w", encoding="utf-8") as log_fh:
+                proc = subprocess.Popen(
+                    cmd, cwd=root, env=env,
+                    stdout=log_fh, stderr=subprocess.STDOUT,
+                    start_new_session=False,
+                )
+        except Exception as exc:
+            self.notify(f"gagal menjalankan autorize: {exc}", severity="error")
+            return
+        self._autorize_proc = proc
+        self.notify(f"Autorize started (log: {log_path})")
+
+        def wait_worker():
+            returncode = proc.wait()
+            try:
+                self.call_from_thread(
+                    self._on_autorize_done,
+                    proc, returncode, findings_path, log_path,
+                )
+            except Exception:
+                pass
+
+        threading.Thread(
+            target=wait_worker, name="autorize-wait", daemon=True,
+        ).start()
+
+    def _on_autorize_done(self, proc, returncode, findings_path, log_path):
+        if self._autorize_proc is proc:
+            self._autorize_proc = None
+        if returncode == 0 and os.path.exists(findings_path):
+            self.notify(f"Findings ready: {findings_path}")
+        else:
+            self.notify(
+                f"Autorize gagal (exit {returncode}); lihat {log_path}",
+                severity="error",
+            )
 
     def action_goto_endpoints_prefix(self, prefix):
         self.endpoint_prefix = prefix or ""

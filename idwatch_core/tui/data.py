@@ -17,7 +17,7 @@ VIEWER = "viewer"
 class TUIDataSource:
     def __init__(self, mode, state, seed_store=None, scopes=None, max_events=2000,
                  status_store=None, scope_store=None, ids_file="ids.txt",
-                 profiles_file="profiles.yaml"):
+                 profiles_file="profiles.yaml", worklist_path="report.csv"):
         self.mode = mode
         self.state = state
         self.seed_store = seed_store
@@ -25,6 +25,7 @@ class TUIDataSource:
         self.scope_store = scope_store
         self.ids_file = ids_file
         self.profiles_file = profiles_file
+        self.worklist_path = worklist_path or "report.csv"
         self.status_store = status_store
         self._events = deque(maxlen=max_events)
         # None means show all groups. After a TUI history clear this becomes a
@@ -178,6 +179,32 @@ class TUIDataSource:
                 default_flow_style=False, width=1000000,
             )
         os.replace(tmp, path)
+
+    # --- autorize path resolution (Phase 3) --------------------------------
+
+    def _target_sibling(self, filename):
+        parent = os.path.dirname(self.worklist_path)
+        return os.path.join(parent, filename) if parent else filename
+
+    def get_worklist_path(self):
+        """Worklist CSV read by autorize (BASE.csv beside the report)."""
+        return self.worklist_path
+
+    def get_profiles_path(self):
+        """Attacker credential profiles YAML written by the TUI modal."""
+        return self.profiles_file
+
+    def get_findings_base(self):
+        """Base path passed to autorize --out (writes .html/.csv/.json)."""
+        return self._target_sibling("findings")
+
+    def get_findings_path(self):
+        """HTML findings report path shown in the completion notification."""
+        return self._target_sibling("findings.html")
+
+    def get_autorize_log_path(self):
+        """Stdout/stderr capture path for background autorize runs."""
+        return self._target_sibling("findings.log")
 
     # --- UI side -----------------------------------------------------------
 

@@ -252,7 +252,7 @@ python3 idwatch.py tui --out out/report --ids-file ids.txt
 
 Header menampilkan `mode`, `seeds`, `events`, `groups`, `scope`, dan baris progress
 `todo=N vuln=N safe=N tested=N skip=N`. Footer global selalu menampilkan
-`i:seed o:scope A:profiles 4:Sitemap`.
+`i:seed o:scope a:profiles A:autorize 4:Sitemap`.
 
 Tabel Endpoints: `#`, `Method`, `Path`, `Loc`, `Seeds`, `HTTP` — dikelompokkan per status
 tracking (`TODO → VULN → SAFE → TESTED → SKIP`) dengan header `── STATUS (N) ──`. Kolom
@@ -266,7 +266,8 @@ tetap (`DELETE → PUT → PATCH → POST → GET → HEAD → lainnya`).
 | `r` | Refresh data |
 | `i` | Modal tambah seed: nilai polos atau `label=nilai`; dedup; append ke ids-file; berlaku mulai traffic berikutnya |
 | `o` | Overlay scope aktif (`cli`/`file`): `a` tambah, `e` edit scope terpilih, `d` hapus, `↑/↓` pilih, `esc` tutup; file disimpan ke `BASE.scope.txt` |
-| `A` | Modal attacker profiles (kredensial autorize): `n` baru, `e` edit, `d` hapus, `enter` detail, `esc` tutup |
+| `a` | Modal attacker profiles (kredensial autorize): `n` baru, `e` edit, `d` hapus, `enter` detail, `esc` tutup (di Endpoints gunakan huruf kecil `a`) |
+| `Shift+A` | Di Endpoints: jalankan `autorize` background untuk semua worklist target; notifikasi `Autorize started` lalu `Findings ready: <folder target>/findings.html` (log `findings.log`). Di screen lain `Shift+A`/`A` tetap membuka modal profiles |
 | `↑` `↓` | Navigasi baris / pilih scope |
 | `enter` | Di Endpoints: tampilkan/sembunyikan detail panel; di Coverage/Sitemap: expand/collapse |
 | `/` | Filter teks (Endpoints / Events) |
@@ -311,10 +312,10 @@ tidak dihapus, dan report saat exit tetap memuat seluruh worklist.
 - Saat startup live, scope aktif = union(`--scope` + isi `BASE.scope.txt`). Jika keduanya
   kosong, tool menolak jalan.
 - Penulisan runtime hanya untuk data user: `BASE.status.csv` (status/notes), ids-file (`i`),
-  `BASE.scope.txt` (`o`), dan `profiles.yaml` target (`A`). Report CSV/XLSX/sitemap ditulis
+  `BASE.scope.txt` (`o`), dan `profiles.yaml` target (`a`). Report CSV/XLSX/sitemap ditulis
   saat shutdown atau `export`.
 
-**Attacker profiles (autorize):** tekan `A` (modal global) untuk menyimpan kredensial
+**Attacker profiles (autorize):** tekan `a` (di Endpoints; `A` di screen lain) untuk menyimpan kredensial
 attacker ke `<folder target>/profiles.yaml` (default: `profiles.yaml` di folder `--out`;
 override `--profiles-file PATH`). Daftar profil punya kolom `#`, `Profile`, `Headers`;
 `n` profil baru, `e` edit, `d` hapus (konfirmasi), `enter` toggle detail header, `esc`
@@ -377,7 +378,8 @@ template. Tanpa label → placeholder `{id}`.
 | `BASE.sitemap.csv` | Pohon kandidat dari worklist: kolom `node, depth, methods, endpoints, todo, tested, vuln, safe, skip`; `methods` hanya terisi di baris daun template |
 | `BASE.status.csv` | Sidecar status tracking user: `group_key, status, notes, updated_at`; ditulis segera saat berubah dan di-merge ke report |
 | `BASE.scope.txt` | Daftar scope persisten (satu per baris) dari edit TUI; `--scope` CLI tidak ditulis ke file ini |
-| `profiles.yaml` | Kredensial attacker per target dari modal TUI `A` (format `profiles: [{name, headers}]`); dibaca autorize |
+| `profiles.yaml` | Kredensial attacker per target dari modal TUI `a` (format `profiles: [{name, headers}]`); dibaca autorize |
+| `findings.html` / `.csv` / `.json` / `.log` | Output `autorize` per target dari `Shift+A` di Endpoints (hanya HTTP code baseline vs attacker, tanpa verdict otomatis) |
 | `BASE.bodies/<scope>.txt` | Arsip full raw HTTP request (request line + headers + body) untuk event yang lolos semua filter (scope, seed, `resp_len >= 700`, source/path); satu entry dipisah `---`; nama file dari segmen terakhir path scope (mis. `https://vercel.com/api/v1` → `v1.txt`, `vercel.com` → `vercel_com.txt`) |
 
 Worklist dedup: varian trailing/duplicate slash, urutan param query, case method, dan seed
