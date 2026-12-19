@@ -18,11 +18,8 @@ Dua cara menjalankan:
 
 ### Opsi A: Manual (fleksibel)
 ```bash
-# 1. Compile & load Burp extension (sekali saja)
-cd burp
-javac --release 17 -cp /path/to/montoya-api.jar IdMirror.java
-jar cf IdMirror.jar IdMirror*.class META-INF/services/burp.api.montoya.BurpExtension
-# Load IdMirror.jar di Burp Extender
+# 1. Load extension di Burp (IdMirror.jar sudah tersedia di repo)
+#    Burp > Extensions > Add > Java > pilih burp/IdMirror.jar
 
 # 2. Jalankan idwatch
 python3 idwatch.py --scope https://target.com/api --id 1042 --out out/report --tui
@@ -507,8 +504,9 @@ Contoh:
 
 ## Build Burp Extension
 
-**`burp/IdMirror.jar` tidak disertakan di repo** — Anda harus compile sendiri dari `burp/IdMirror.java`.
-Butuh `montoya-api.jar` dari instalasi Burp Suite Anda:
+`burp/IdMirror.jar` sudah tersedia di repo (langsung load di Burp Extender). Untuk compile ulang
+dari source `burp/IdMirror.java`, Anda perlu `montoya-api.jar` dari instalasi Burp Suite
+(tidak disertakan di repo):
 
 ```bash
 cd burp
@@ -547,7 +545,7 @@ jar cf IdMirror.jar IdMirror*.class META-INF/services/burp.api.montoya.BurpExten
 | `worklist belum ada` saat `Shift+A` | Worklist `BASE.csv` belum ditulis; jalankan `python3 idwatch.py export --out BASE` atau selesaikan sesi lalu buka viewer TUI |
 | `Findings ready` tidak muncul | Cek `findings.log` di folder target; pastikan `--profiles` berisi header yang sama dengan baseline request |
 | `autorize` skip semua endpoint | Baseline request tidak punya header yang cocok dengan profile (header profile tidak pernah diinjeksi) atau raw request archive `BASE.bodies` kosong |
-| `IdMirror.jar` tidak load | Compile sendiri: `cd burp && javac --release 17 -cp /path/montoya-api.jar IdMirror.java && jar cf IdMirror.jar ...`. Pastikan Burp 2023.x+ (Montoya API) |
+| `IdMirror.jar` tidak load | Pastikan Burp 2023.x+ (Montoya API); compile ulang dengan `--release 17` dan `montoya-api.jar` Burp Anda (pastikan `burp/META-INF/services/burp.api.montoya.BurpExtension` ikut masuk JAR) |
 | Tidak ada event | Cek scope aktif (`--scope` atau `BASE.scope.txt`) match target, seed ada di `--id`/`ids.txt`, Burp Proxy intercept ON |
 | Port 9000 bentrok | `IdMirror.java` hardcode `9000`; ubah `INGEST_URL` lalu recompile, atau bebaskan port 9000 |
 | Default deny saat startup | Isi minimal satu `--scope` atau `BASE.scope.txt`; kosongkan tidak diizinkan |
