@@ -199,7 +199,7 @@ Firefox → Burp Suite → Target
 ## Instalasi
 
 - **Python 3.11+** (stdlib + `pip install openpyxl` untuk XLSX)
-- **TUI (opsional):** `pip install textual`
+- **TUI (opsional):** `pip install textual pyyaml`
 - **Java 17+** (compile Burp extension)
 - **Burp Suite 2023.x+** (Montoya API)
 - `montoya-api.jar` dari instalasi Burp (tidak disertakan di repo)
@@ -237,7 +237,7 @@ coverage seed — tanpa membuka CSV/XLSX dan tanpa request keluar. User boleh me
 user (status/notes, seed, scope) dan semua perubahan persisten.
 
 ```bash
-pip install textual
+pip install textual pyyaml
 
 # Mode live: ingest + TUI sekaligus
 python3 idwatch.py --scope https://target.com/api --id 1042 --tui
@@ -252,7 +252,7 @@ python3 idwatch.py tui --out out/report --ids-file ids.txt
 
 Header menampilkan `mode`, `seeds`, `events`, `groups`, `scope`, dan baris progress
 `todo=N vuln=N safe=N tested=N skip=N`. Footer global selalu menampilkan
-`i:seed o:scope 4:Sitemap`.
+`i:seed o:scope A:profiles 4:Sitemap`.
 
 Tabel Endpoints: `#`, `Method`, `Path`, `Loc`, `Seeds`, `HTTP` — dikelompokkan per status
 tracking (`TODO → VULN → SAFE → TESTED → SKIP`) dengan header `── STATUS (N) ──`. Kolom
@@ -266,6 +266,7 @@ tetap (`DELETE → PUT → PATCH → POST → GET → HEAD → lainnya`).
 | `r` | Refresh data |
 | `i` | Modal tambah seed: nilai polos atau `label=nilai`; dedup; append ke ids-file; berlaku mulai traffic berikutnya |
 | `o` | Overlay scope aktif (`cli`/`file`): `a` tambah, `e` edit scope terpilih, `d` hapus, `↑/↓` pilih, `esc` tutup; file disimpan ke `BASE.scope.txt` |
+| `A` | Modal attacker profiles (kredensial autorize): `n` baru, `e` edit, `d` hapus, `enter` detail, `esc` tutup |
 | `↑` `↓` | Navigasi baris / pilih scope |
 | `enter` | Di Endpoints: tampilkan/sembunyikan detail panel; di Coverage/Sitemap: expand/collapse |
 | `/` | Filter teks (Endpoints / Events) |
@@ -310,10 +311,34 @@ tidak dihapus, dan report saat exit tetap memuat seluruh worklist.
 - Saat startup live, scope aktif = union(`--scope` + isi `BASE.scope.txt`). Jika keduanya
   kosong, tool menolak jalan.
 - Penulisan runtime hanya untuk data user: `BASE.status.csv` (status/notes), ids-file (`i`),
-  dan `BASE.scope.txt` (`o`). Report CSV/XLSX/sitemap ditulis saat shutdown atau `export`.
+  `BASE.scope.txt` (`o`), dan `profiles.yaml` target (`A`). Report CSV/XLSX/sitemap ditulis
+  saat shutdown atau `export`.
+
+**Attacker profiles (autorize):** tekan `A` (modal global) untuk menyimpan kredensial
+attacker ke `<folder target>/profiles.yaml` (default: `profiles.yaml` di folder `--out`;
+override `--profiles-file PATH`). Daftar profil punya kolom `#`, `Profile`, `Headers`;
+`n` profil baru, `e` edit, `d` hapus (konfirmasi), `enter` toggle detail header, `esc`
+tutup. Di editor: isi `Profile name` lalu baris `Key` / `Value` — `Key` adalah nama header
+persis seperti di Burp (`Cookie`, `Authorization`, `X-CSRF-Token`, `X-User-ID`, dll), `Value`
+adalah nilai mentah hasil copy dari Burp (tanpa parsing). `Tab` pindah field, `ctrl+t` atau
+tombol `+ Tambah baris` menambah baris, tombol `Hapus` menghapus baris, `ctrl+s` atau
+`Enter` di field menyimpan, `esc` batal. Key duplikat ditimpa (nilai terakhir menang);
+penulisan YAML atomik dan langsung persist.
+
+```yaml
+profiles:
+  - name: attacker_user_b
+    headers:
+      Cookie: session=xxx; csrf=yyy
+      X-CSRF-Token: zzz
+  - name: attacker_admin
+    headers:
+      Authorization: Bearer zzz
+```
 
 Jika `textual` belum terinstall, tool tetap jalan dalam mode CLI biasa dan
-mencetak pesan `pip install textual`.
+mencetak pesan `pip install textual`. Jika `pyyaml` belum terinstall, modal profiles
+menampilkan pesan `pip install pyyaml` tanpa menghentikan TUI.
 
 ---
 
@@ -352,6 +377,7 @@ template. Tanpa label → placeholder `{id}`.
 | `BASE.sitemap.csv` | Pohon kandidat dari worklist: kolom `node, depth, methods, endpoints, todo, tested, vuln, safe, skip`; `methods` hanya terisi di baris daun template |
 | `BASE.status.csv` | Sidecar status tracking user: `group_key, status, notes, updated_at`; ditulis segera saat berubah dan di-merge ke report |
 | `BASE.scope.txt` | Daftar scope persisten (satu per baris) dari edit TUI; `--scope` CLI tidak ditulis ke file ini |
+| `profiles.yaml` | Kredensial attacker per target dari modal TUI `A` (format `profiles: [{name, headers}]`); dibaca autorize |
 | `BASE.bodies/<scope>.txt` | Arsip full raw HTTP request (request line + headers + body) untuk event yang lolos semua filter (scope, seed, `resp_len >= 700`, source/path); satu entry dipisah `---`; nama file dari segmen terakhir path scope (mis. `https://vercel.com/api/v1` → `v1.txt`, `vercel.com` → `vercel_com.txt`) |
 
 Worklist dedup: varian trailing/duplicate slash, urutan param query, case method, dan seed
@@ -429,6 +455,7 @@ jar cf IdMirror.jar IdMirror*.class META-INF/services/burp.api.montoya.BurpExten
 |---------|---------|
 | `openpyxl not installed` | XLSX dilewati, CSV + sitemap CSV tetap jalan. `pip install openpyxl` untuk XLSX |
 | `TUI requires 'textual'` | `pip install textual`. Tanpa itu tool fallback ke mode CLI biasa |
+| `pyyaml tidak terinstal` saat buka `A` | `pip install pyyaml` untuk menyimpan/membaca `profiles.yaml` |
 | `IdMirror.jar` tidak load | Pastikan Burp 2023.x+ (Montoya API); compile ulang dengan `--release 17` dan `montoya-api.jar` Burp Anda |
 | Tidak ada event | Cek scope aktif (`--scope` atau `BASE.scope.txt`) match target, seed ada di `--id`/`ids.txt`, Burp Proxy intercept ON |
 | Port 9000 bentrok | `IdMirror.java` hardcode `9000`; ubah `INGEST_URL` lalu recompile, atau bebaskan port 9000 |

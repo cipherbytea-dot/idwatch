@@ -2,9 +2,9 @@
 from rich.text import Text
 from textual.app import ComposeResult
 from textual.binding import Binding
-from textual.containers import Vertical
+from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.screen import ModalScreen, Screen
-from textual.widgets import DataTable, Input, OptionList, Static
+from textual.widgets import Button, DataTable, Input, OptionList, Static
 from textual.widgets.option_list import Option
 
 from ..sitemap import build_tree, total_counts, total_nodes
@@ -299,6 +299,338 @@ class ScopeOverlay(ModalScreen):
         self._populate()
 
     def action_close(self):
+        self.dismiss(None)
+
+
+class AttackerProfileModal(ModalScreen):
+    """Manage autorize attacker credential profiles (global key A)."""
+
+    BINDINGS = [
+        Binding("escape", "close", "Tutup", show=False),
+        Binding("n", "new_profile", "Baru", show=False),
+        Binding("e", "edit_profile", "Edit", show=False),
+        Binding("d", "delete_profile", "Hapus", show=False),
+    ]
+
+    def __init__(self):
+        super().__init__()
+        self._profiles = []
+        self._show_detail = True
+
+    def compose(self) -> ComposeResult:
+        with Vertical(id="profile-list-dialog"):
+            yield Static(
+                "Attacker Profiles (autorize)  "
+                "(n: baru  e: edit  d: hapus  enter: detail  esc: tutup)",
+                id="notes-title",
+            )
+            yield DataTable(id="profiles-table")
+            yield Static("", id="profile-detail")
+            yield Static(
+                "Disimpan ke profiles.yaml target ini.",
+                id="notes-hint",
+            )
+
+    def on_mount(self):
+        table = self.query_one("#profiles-table", DataTable)
+        table.cursor_type = "row"
+        table.add_columns("#", "Profile", "Headers")
+        self._reload()
+        table.focus()
+
+    def _reload(self):
+        try:
+            self._profiles = self.app.source.load_profiles()
+        except Exception as exc:
+            self._profiles = []
+            self.app.notify(str(exc), severity="error")
+        self._populate()
+
+    def _populate(self):
+        table = self.query_one("#profiles-table", DataTable)
+        previous = table.cursor_row if table.row_count else 0
+        table.clear()
+        for index, profile in enumerate(self._profiles):
+            table.add_row(
+                str(index + 1),
+                profile["name"],
+                str(len(profile.get("headers") or {})),
+            )
+        if self._profiles:
+            row = min(max(previous, 0), len(self._profiles) - 1)
+            try:
+                table.move_cursor(row=row, animate=False)
+            except Exception:
+                pass
+        self._update_detail()
+
+    def _selected(self):
+        table = self.query_one("#profiles-table", DataTable)
+        row = table.cursor_row
+        if row is None or row < 0 or row >= len(self._profiles):
+            return None
+        return self._profiles[row]
+
+    def _update_detail(self):
+        detail = self.query_one("#profile-detail", Static)
+        profile = self._selected()
+        if profile is None:
+            detail.update(
+                "Belum ada profil. Tekan n untuk membuat profil attacker."
+            )
+            return
+        headers = profile.get("headers") or {}
+        if not headers:
+            text = f"{profile['name']}\n(no headers)"
+        else:
+            lines = [f"{key}: {value}" for key, value in headers.items()]
+            text = f"{profile['name']}\n" + "\n".join(lines)
+        detail.update(text)
+
+    def on_data_table_row_highlighted(self, event: DataTable.RowHighlighted):
+        self._update_detail()
+
+    def on_data_table_row_selected(self, event: DataTable.RowSelected):
+        self._show_detail = not self._show_detail
+        detail = self.query_one("#profile-detail", Static)
+        detail.set_class(not self._show_detail, "hidden")
+
+    def _open_editor(self, profile, original_name):
+        def apply(result):
+            self._apply_editor(result)
+
+        self.app.push_screen(
+            ProfileEditorModal(profile, original_name), apply
+        )
+
+    def _apply_editor(self, result):
+        if not result:
+            return
+        name = result["name"]
+        headers = result["headers"]
+        original = result.get("original_name")
+        if any(
+            p["name"] == name and p["name"] != original
+            for p in self._profiles
+        ):
+            self.app.notify(f"profil '{name}' sudah ada", severity="error")
+            self._open_editor(result, original)
+            return
+
+        if original is None:
+            updated = [dict(p) for p in self._profiles]
+            updated.append({"name": name, "headers": headers})
+        else:
+            updated = []
+            for profile in self._profiles:
+                if profile["name"] == original:
+                    updated.append({"name": name, "headers": headers})
+                else:
+                    updated.append(dict(profile))
+            if not any(p["name"] == name for p in updated):
+                updated.append({"name": name, "headers": headers})
+
+        try:
+            self.app.source.save_profiles(updated)
+        except Exception as exc:
+            self.app.notify(f"gagal simpan profile: {exc}", severity="error")
+            self._open_editor(result, original)
+            return
+        self._profiles = updated
+        self._populate()
+        self.app.notify(f"profile '{name}' disimpan")
+
+    def action_new_profile(self):
+        self._open_editor({"name": "", "headers": {}}, None)
+
+    def action_edit_profile(self):
+        profile = self._selected()
+        if profile is None:
+            self.app.notify("tidak ada profil terpilih", severity="warning")
+            return
+        copy = {
+            "name": profile["name"],
+            "headers": dict(profile.get("headers") or {}),
+        }
+        self._open_editor(copy, profile["name"])
+
+    def action_delete_profile(self):
+        profile = self._selected()
+        if profile is None:
+            self.app.notify("tidak ada profil terpilih", severity="warning")
+            return
+
+        def apply(confirmed):
+            if not confirmed:
+                return
+            updated = [
+                p for p in self._profiles if p["name"] != profile["name"]
+            ]
+            try:
+                self.app.source.save_profiles(updated)
+            except Exception as exc:
+                self.app.notify(f"gagal hapus profile: {exc}", severity="error")
+                return
+            self._profiles = updated
+            self._populate()
+            self.app.notify(f"profile '{profile['name']}' dihapus")
+
+        self.app.push_screen(
+            ConfirmModal(
+                f"Hapus profile '{profile['name']}'?",
+                "Kredensial profil ini dihapus dari profiles.yaml target.",
+            ),
+            apply,
+        )
+
+    def action_close(self):
+        self.dismiss(None)
+
+
+class ProfileEditorModal(ModalScreen):
+    """Create or edit one attacker profile as Key/Value header rows."""
+
+    BINDINGS = [
+        Binding("escape", "cancel", "Batal", show=False),
+        Binding("ctrl+t", "add_row", "Tambah baris", show=False),
+        Binding("ctrl+s", "save", "Simpan", show=False),
+    ]
+
+    def __init__(self, profile=None, original_name=None):
+        super().__init__()
+        source = profile or {}
+        self._name = str(source.get("name") or "")
+        self._headers = dict(source.get("headers") or {})
+        self._original_name = original_name
+        self._counter = 0
+
+    def compose(self) -> ComposeResult:
+        title = (
+            f"Edit Attacker Profile: {self._original_name}"
+            if self._original_name
+            else "Attacker Profile Baru"
+        )
+        with Vertical(id="profile-editor-dialog"):
+            yield Static(title, id="notes-title")
+            yield Input(
+                value=self._name,
+                placeholder="Profile name (mis. attacker_user_b)",
+                id="profile-name",
+            )
+            yield VerticalScroll(id="profile-rows")
+            with Horizontal(id="profile-actions"):
+                yield Button("+ Tambah baris", id="add-row", variant="primary")
+                yield Button("Simpan", id="save", variant="success")
+                yield Button("Batal", id="cancel")
+            yield Static("", id="profile-error")
+            yield Static(
+                "Tab: pindah field   ctrl+t: baris baru   "
+                "ctrl+s/enter: simpan   esc: batal",
+                id="notes-hint",
+            )
+
+    def on_mount(self):
+        if self._headers:
+            for key, value in self._headers.items():
+                self._add_row(key, value)
+        else:
+            self._add_row()
+        self._focus_name()
+
+    def _focus_name(self):
+        def focus():
+            try:
+                self.query_one("#profile-name", Input).focus()
+            except Exception:
+                pass
+
+        self.call_after_refresh(focus)
+
+    def _add_row(self, key="", value="", focus=False):
+        self._counter += 1
+        row = Horizontal(
+            Input(value=key, placeholder="Key (mis. Cookie)", classes="prof-key"),
+            Input(value=value, placeholder="Value mentah dari Burp", classes="prof-val"),
+            Button("Hapus", classes="prof-del", variant="error"),
+            classes="profile-row",
+            id=f"profile-row-{self._counter}",
+        )
+        rows = self.query_one("#profile-rows", VerticalScroll)
+        rows.mount(row)
+        if focus:
+            def focus_key():
+                try:
+                    row.query_one(".prof-key", Input).focus()
+                    rows.scroll_end(animate=False)
+                except Exception:
+                    pass
+
+            self.call_after_refresh(focus_key)
+
+    def _set_error(self, message):
+        try:
+            self.query_one("#profile-error", Static).update(message)
+        except Exception:
+            pass
+        if message:
+            self.app.notify(message, severity="warning")
+
+    def _collect_headers(self):
+        headers = {}
+        for row in self.query(".profile-row"):
+            try:
+                key = row.query_one(".prof-key", Input).value
+                value = row.query_one(".prof-val", Input).value
+            except Exception:
+                continue
+            key = key.strip()
+            if not key:
+                continue
+            # Duplicate key overwrites the previous value (last row wins).
+            headers[key] = value
+        return headers
+
+    def on_input_submitted(self, event: Input.Submitted):
+        self.action_save()
+
+    def on_button_pressed(self, event: Button.Pressed):
+        button_id = event.button.id or ""
+        if button_id == "add-row":
+            self.action_add_row()
+        elif button_id == "save":
+            self.action_save()
+        elif button_id == "cancel":
+            self.action_cancel()
+        elif event.button.has_class("prof-del"):
+            try:
+                event.button.parent.remove()
+            except Exception:
+                pass
+        event.stop()
+
+    def action_add_row(self):
+        self._add_row(focus=True)
+
+    def action_save(self):
+        name = ""
+        try:
+            name = self.query_one("#profile-name", Input).value.strip()
+        except Exception:
+            pass
+        if not name:
+            self._set_error("Profile name wajib diisi")
+            return
+        headers = self._collect_headers()
+        if not headers:
+            self._set_error("Minimal satu baris header dengan Key terisi")
+            return
+        self.dismiss({
+            "name": name,
+            "headers": headers,
+            "original_name": self._original_name,
+        })
+
+    def action_cancel(self):
         self.dismiss(None)
 
 
@@ -779,6 +1111,16 @@ HELP_TEXT = """\
   ?  This help              q  Quit (writes report)
   ctrl+c  Force quit        r  Refresh data
   i  Tambah seed (modal)    o  Kelola scope (overlay)
+  A  Kelola attacker profiles (modal, kredensial untuk autorize)
+
+[bold]Attacker Profiles (autorize)[/]
+  A  Buka modal daftar profil attacker (out/<target>/profiles.yaml).
+     n  profil baru   e  edit   d  hapus (konfirmasi)   enter  detail
+     esc  tutup
+  Editor profil: isi Profile name + baris Key/Value (nama header persis
+  seperti di Burp, value mentah). Tab pindah field, ctrl+t atau tombol
+  "+ Tambah baris" menambah baris, Hapus menghapus baris, ctrl+s/Enter
+  simpan, esc batal. Key duplikat ditimpa (nilai terakhir menang).
 
 [bold]Seed & Scope Management[/]
   i  Input seed baru: nilai atau label=nilai (contoh: 12345, user=999).

@@ -5,8 +5,8 @@ from textual.screen import ModalScreen
 from textual.widgets import Input
 
 from .screens import (
-    CoverageScreen, EndpointsScreen, EventsScreen, HelpScreen,
-    InputModal, ScopeOverlay, SitemapScreen,
+    AttackerProfileModal, CoverageScreen, EndpointsScreen, EventsScreen,
+    HelpScreen, InputModal, ScopeOverlay, SitemapScreen,
 )
 from .themes import IDWATCH_THEME
 
@@ -155,6 +155,67 @@ ScopeOverlay {
 #scope-hint {
     color: #565f89;
 }
+AttackerProfileModal {
+    align: center middle;
+}
+#profile-list-dialog {
+    width: 85%;
+    height: 80%;
+    background: #24283b;
+    border: thick #7aa2f7;
+    padding: 1 2;
+}
+#profiles-table {
+    height: 1fr;
+    margin: 1 0;
+}
+#profile-detail {
+    height: auto;
+    max-height: 40%;
+    overflow-y: auto;
+    color: #c0caf5;
+}
+ProfileEditorModal {
+    align: center middle;
+}
+#profile-editor-dialog {
+    width: 90%;
+    height: 85%;
+    background: #24283b;
+    border: thick #7aa2f7;
+    padding: 1 2;
+}
+#profile-name {
+    margin-bottom: 1;
+}
+#profile-rows {
+    height: 1fr;
+    overflow-y: auto;
+}
+.profile-row {
+    height: auto;
+    margin-bottom: 1;
+}
+.profile-row Input {
+    width: 1fr;
+}
+.profile-row .prof-del {
+    width: auto;
+    min-width: 8;
+    margin-left: 1;
+}
+#profile-actions {
+    height: auto;
+    margin-top: 1;
+}
+#profile-actions Button {
+    margin-right: 1;
+}
+#profile-error {
+    color: #f7768e;
+    height: auto;
+    margin-top: 1;
+}
 """
 
 
@@ -181,6 +242,9 @@ class IdWatchApp(App):
         Binding("r", "refresh_data", "Refresh"),
         Binding("i", "add_seed", "Add seed"),
         Binding("o", "manage_scope", "Scope"),
+        Binding("a", "manage_profiles", "Profiles"),
+        Binding("A", "manage_profiles", "Profiles", show=False),
+        Binding("shift+a", "manage_profiles", "Profiles", show=False),
         Binding("q", "quit_app", "Quit"),
         Binding("ctrl+c", "quit_app", "Quit", priority=True),
     ]
@@ -302,6 +366,11 @@ class IdWatchApp(App):
             self._refresh_active()
 
         self.push_screen(ScopeOverlay(), done)
+
+    def action_manage_profiles(self):
+        if self._blocked_for_edit_key():
+            return
+        self.push_screen(AttackerProfileModal())
 
     def action_goto_endpoints_prefix(self, prefix):
         self.endpoint_prefix = prefix or ""

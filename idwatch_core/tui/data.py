@@ -5,6 +5,7 @@ Traffic/report files are never written from here. Permitted runtime writes:
 - seed additions to the configured ids-file (TUI key i)
 - scope list persistence to BASE.scope.txt (TUI key o)
 """
+import os
 from collections import deque
 
 from ..status import group_key_of, key_string
@@ -110,6 +111,73 @@ class TUIDataSource:
         if self.scope_store is None:
             return False, "scope store tidak tersedia"
         return self.scope_store.remove(index)
+
+    # --- attacker credential profiles (autorize) ---------------------------
+
+    def load_profiles(self):
+        """Read attacker profiles YAML; return [] when file is absent."""
+        path = self.profiles_file
+        if not path or not os.path.exists(path):
+            return []
+        try:
+            import yaml
+        except ImportError as exc:
+            raise RuntimeError(
+                "pyyaml tidak terinstal; jalankan: pip install pyyaml"
+            ) from exc
+        with open(path, encoding="utf-8") as fh:
+            data = yaml.safe_load(fh) or {}
+        raw_profiles = data.get("profiles") if isinstance(data, dict) else None
+        if not isinstance(raw_profiles, list):
+            return []
+        profiles = []
+        for item in raw_profiles:
+            if not isinstance(item, dict):
+                continue
+            name = str(item.get("name") or "").strip()
+            if not name:
+                continue
+            raw_headers = item.get("headers")
+            headers = {}
+            if isinstance(raw_headers, dict):
+                for key, value in raw_headers.items():
+                    key_text = str(key).strip()
+                    if not key_text:
+                        continue
+                    headers[key_text] = "" if value is None else str(value)
+            profiles.append({"name": name, "headers": headers})
+        return profiles
+
+    def save_profiles(self, profiles):
+        """Atomically write attacker profiles YAML (user-authored file)."""
+        path = self.profiles_file
+        if not path:
+            raise RuntimeError("path profiles tidak tersedia")
+        try:
+            import yaml
+        except ImportError as exc:
+            raise RuntimeError(
+                "pyyaml tidak terinstal; jalankan: pip install pyyaml"
+            ) from exc
+        parent = os.path.dirname(path)
+        if parent:
+            os.makedirs(parent, exist_ok=True)
+        payload = {
+            "profiles": [
+                {
+                    "name": p.get("name", ""),
+                    "headers": dict(p.get("headers") or {}),
+                }
+                for p in profiles
+            ]
+        }
+        tmp = f"{path}.tmp"
+        with open(tmp, "w", encoding="utf-8") as fh:
+            yaml.safe_dump(
+                payload, fh, sort_keys=False, allow_unicode=True,
+                default_flow_style=False, width=1000000,
+            )
+        os.replace(tmp, path)
 
     # --- UI side -----------------------------------------------------------
 

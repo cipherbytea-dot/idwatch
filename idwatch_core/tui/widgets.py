@@ -118,7 +118,7 @@ class FooterBar(Horizontal):
 
     def compose(self):
         yield Static("", id="screen-pill")
-        yield Static("i:seed o:scope 4:Sitemap", id="global-keys")
+        yield Static("i:seed o:scope A:profiles 4:Sitemap", id="global-keys")
         yield Static("", id="footer-msg")
         yield Static("", id="clock")
 
