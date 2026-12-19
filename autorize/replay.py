@@ -214,7 +214,12 @@ def load_baseline_responses(events_path):
                 body = row.get("resp_body")
                 if body is None:
                     continue
-                if body == "" and not (row.get("resp_content_type") or ""):
+                # Allow empty body for non-GET (POST/PUT/PATCH/DELETE/HEAD/OPTIONS)
+                # since they can legitimately return 204/304 with no Content-Type.
+                # For GET, keep existing behavior: skip empty body without content-type.
+                method = (row.get("method") or "").upper()
+                is_get = method == "GET"
+                if body == "" and not (row.get("resp_content_type") or "") and is_get:
                     continue
                 key = _baseline_key(row.get("method"), row.get("url"))
                 out[key] = {
