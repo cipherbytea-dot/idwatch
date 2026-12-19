@@ -10,7 +10,7 @@ import http.client
 import os
 import re
 import ssl
-from urllib.parse import urlsplit
+from urllib.parse import parse_qsl, urlencode, urlsplit
 
 from .diff import code_pair, normalize_status
 
@@ -125,6 +125,20 @@ def _target_path_query(raw):
     return target
 
 
+def _normalize_path_query(value):
+    """Normalize path + query for matching: sort query params (order ignored)."""
+    text = str(value or "")
+    try:
+        split = urlsplit(text)
+        path = split.path or "/"
+        query_items = sorted(parse_qsl(split.query, keep_blank_values=True))
+    except ValueError:
+        return text
+    if query_items:
+        return path + "?" + urlencode(query_items)
+    return path
+
+
 def _template_regex(template):
     segments = (template or "/").split("/")
     regex_parts = []
@@ -159,7 +173,10 @@ def candidate_raw_requests(row, raw_requests):
             continue
         target = raw.get("target") or "/"
         path_only = target.split("?", 1)[0]
-        if want_path and _target_path_query(raw) == want_path:
+        if want_path and (
+            _normalize_path_query(_target_path_query(raw))
+            == _normalize_path_query(want_path)
+        ):
             exact.append(raw)
             continue
         if template_pat is not None and template_pat.match(path_only):

@@ -25,7 +25,7 @@ class TUIDataSource:
         self.scope_store = scope_store
         self.ids_file = ids_file
         self.profiles_file = profiles_file
-        self.worklist_path = worklist_path or "report.csv"
+        self.worklist_path = os.path.abspath(worklist_path or "report.csv")
         self.status_store = status_store
         self._events = deque(maxlen=max_events)
         # None means show all groups. After a TUI history clear this becomes a

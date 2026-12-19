@@ -181,6 +181,23 @@ class TestPlanJobs(unittest.TestCase):
         self.assertNotIn("x-extra", names)
         self.assertNotIn("x-csrf-token", names)
 
+    def test_query_param_order_ignored_for_exact_match(self):
+        raw_a = parse_raw_request(
+            "GET /api/items?b=2&a=1 HTTP/1.1\nHost: target.test\nCookie: v\n"
+        )
+        raw_b = parse_raw_request(
+            "GET /api/items?a=9&b=9 HTTP/1.1\nHost: target.test\nCookie: v\n"
+        )
+        row = {
+            "method": "GET", "template": "/api/items",
+            "matched_seed": "1",
+            "example_url": "http://target.test/api/items?a=1&b=2",
+            "http_status": "200",
+        }
+        found = candidate_raw_requests(row, [raw_a, raw_b])
+        self.assertEqual(len(found), 1)
+        self.assertEqual(found[0]["target"], "/api/items?b=2&a=1")
+
     def test_template_fallback_and_make_finding(self):
         row = {
             "method": "GET", "template": "/api/only-cookie",

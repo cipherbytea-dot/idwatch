@@ -15,6 +15,25 @@ from .screens import (
 )
 from .themes import IDWATCH_THEME
 
+
+def _project_root():
+    """Locate project root by finding the autorize package marker.
+
+    More robust than counting directory levels from this file, so moving
+    TUI modules around does not break the background subprocess cwd.
+    """
+    start = os.path.dirname(os.path.abspath(__file__))
+    current = start
+    while True:
+        if os.path.exists(os.path.join(current, "autorize", "autorize.py")):
+            return current
+        parent = os.path.dirname(current)
+        if parent == current:
+            break
+        current = parent
+    return os.path.dirname(os.path.dirname(start))
+
+
 APP_CSS = """
 Screen {
     background: #1a1b26;
@@ -416,9 +435,7 @@ class IdWatchApp(App):
             parent = os.path.dirname(os.path.abspath(log_path))
             if parent:
                 os.makedirs(parent, exist_ok=True)
-            root = os.path.dirname(os.path.dirname(os.path.dirname(
-                os.path.abspath(__file__)
-            )))
+            root = _project_root()
             cmd = [
                 sys.executable, "-m", "autorize.autorize",
                 "--worklist", worklist,
