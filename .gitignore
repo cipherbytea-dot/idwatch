@@ -5,3 +5,6 @@ burp/montoya-api.jar
 out/
 *.md
 !/README.md
+
+# local seed file (contains real target IDs)
+ids.txt
