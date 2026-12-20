@@ -14,7 +14,8 @@ from textual.widgets import Input
 
 from .screens import (
     AttackerProfileModal, CompareScreen, CoverageScreen, EndpointsScreen,
-    EventsScreen, HelpScreen, InputModal, ScopeOverlay, SitemapScreen,
+    EventsScreen, HelpScreen, InputModal, MaxLenModal, ScopeOverlay,
+    SitemapScreen,
 )
 from .themes import IDWATCH_THEME
 from ..status import finding_key_of
@@ -245,6 +246,13 @@ NotesModal {
 #notes-hint {
     color: #565f89;
 }
+.maxlen-label {
+    color: #565f89;
+    margin: 1 0 0 0;
+}
+#maxlen-body, #maxlen-get {
+    margin: 0 0 1 0;
+}
 #status-options {
     height: auto;
     max-height: 10;
@@ -360,6 +368,7 @@ class IdWatchApp(App):
         Binding("r", "refresh_data", "Refresh"),
         Binding("i", "add_seed", "Add seed"),
         Binding("o", "manage_scope", "Scope"),
+        Binding("l", "manage_limits", "Batas len"),
         Binding("a", "manage_profiles", "Profiles"),
         Binding("A", "manage_profiles", "Profiles", show=False),
         Binding("shift+a", "manage_profiles", "Profiles", show=False),
@@ -493,6 +502,42 @@ class IdWatchApp(App):
         if self._blocked_for_edit_key():
             return
         self.push_screen(AttackerProfileModal())
+
+    def action_manage_limits(self):
+        if self._blocked_for_edit_key():
+            return
+        getter = getattr(self.source, "get_maxlen", None)
+        setter = getattr(self.source, "set_maxlen", None)
+        if not callable(getter) or not callable(setter):
+            self.notify("batas len tidak tersedia", severity="error")
+            return
+        current = getter()
+
+        def apply(result):
+            if result is None:
+                return
+            try:
+                saved = setter(
+                    max_body=result["max_body"],
+                    min_get_resp_len=result["min_get_resp_len"],
+                )
+            except (ValueError, OSError) as exc:
+                self.notify(f"gagal simpan batas len: {exc}", severity="error")
+                return
+            self.notify(
+                "batas len disimpan: "
+                f"max_body={saved['max_body']}, "
+                f"min_get_resp_len={saved['min_get_resp_len']} "
+                "\u2014 berlaku mulai traffic berikutnya"
+            )
+            self._refresh_active()
+
+        self.push_screen(
+            MaxLenModal(
+                current["max_body"], current["min_get_resp_len"],
+            ),
+            apply,
+        )
 
     # --- background autorize launch (Endpoints Shift+A) --------------------
 

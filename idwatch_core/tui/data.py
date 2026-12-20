@@ -13,6 +13,7 @@ import os
 from collections import deque
 
 from ..grouping import normalize_template
+from ..maxlen import MaxLenConfig
 from ..report import write_grouped
 from ..status import (
     FindingsStatusStore, finding_key_of, group_key_of, key_string, keys_of,
@@ -25,7 +26,8 @@ VIEWER = "viewer"
 class TUIDataSource:
     def __init__(self, mode, state, seed_store=None, scopes=None, max_events=2000,
                  status_store=None, scope_store=None, ids_file="ids.txt",
-                 profiles_file="profiles.yaml", worklist_path="report.csv"):
+                 profiles_file="profiles.yaml", worklist_path="report.csv",
+                 maxlen=None):
         self.mode = mode
         self.state = state
         self.seed_store = seed_store
@@ -35,6 +37,12 @@ class TUIDataSource:
         self.profiles_file = profiles_file
         self.worklist_path = os.path.abspath(worklist_path or "report.csv")
         self.status_store = status_store
+        # Live mode shares the object created by cli._run_server so TUI edits
+        # take effect on the next event; viewer mode loads BASE.maxlen itself.
+        self.maxlen = (
+            maxlen if maxlen is not None
+            else MaxLenConfig.load(self.get_maxlen_path())
+        )
         self._events = deque(maxlen=max_events)
         # None means show all groups. After a TUI history clear this becomes a
         # set of keys touched by new matched events; old groups stay in state
@@ -244,6 +252,21 @@ class TUIDataSource:
         """Events CSV beside the worklist, holding baseline response bodies."""
         base = self.worklist_path[:-4] if self.worklist_path.endswith(".csv") else self.worklist_path
         return base + ".events.csv"
+
+    def get_maxlen_path(self):
+        """Length-limit config beside the worklist (BASE.maxlen)."""
+        base = self.worklist_path[:-4] if self.worklist_path.endswith(".csv") else self.worklist_path
+        return base + ".maxlen"
+
+    def get_maxlen(self):
+        """Current max_body / min_get_resp_len values."""
+        return self.maxlen.as_dict()
+
+    def set_maxlen(self, max_body=None, min_get_resp_len=None):
+        """Persist new limits and update the live ingest object immediately."""
+        return self.maxlen.set(
+            max_body=max_body, min_get_resp_len=min_get_resp_len,
+        )
 
     def get_bodies_dir(self):
         """Raw request archive beside the worklist (BASE.bodies)."""

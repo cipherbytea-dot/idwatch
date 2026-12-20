@@ -32,8 +32,6 @@ Opsi umum:
   --name NAMA          Nama sesi/target (folder default: out/NAMA)
   --out BASE           Path base laporan manual (default: out/NAMA/report)
   --no-tui             Jalankan idwatch.py mode CLI biasa (tanpa Textual)
-  --gui                Jalankan idwatch.py mode web GUI (FastAPI di 127.0.0.1)
-  --gui-port PORT      Port web GUI (default: 9001)
   -h, --help           Tampilkan bantuan ini
 
 Opsi start (diteruskan ke idwatch.py dan disimpan):
@@ -43,8 +41,9 @@ Opsi start (diteruskan ke idwatch.py dan disimpan):
   --id [label=]VALUE   Seed tambahan (boleh diulang)
   --include REGEX      Filter path yang dipertahankan
   --exclude REGEX      Filter path yang dibuang
-  --port PORT          Port ingest (default: 9000, hanya mode TUI/CLI)
-  --max-body BYTES     Batas ukuran body JSON (default: 65536)
+  --port PORT          Port ingest (default: 9000)
+  --max-body BYTES     Batas ukuran body JSON (default: BASE.maxlen, 65536)
+  --min-get-resp-len BYTES Batas minimum response GET (default: BASE.maxlen, 700)
   --max-resp-body BYTES Batas ukuran response body yang disimpan (default: 65536)
   --proxy-only         Hanya event dari Burp Proxy
   --learn              Reserved, default OFF
@@ -52,10 +51,8 @@ Opsi start (diteruskan ke idwatch.py dan disimpan):
 Contoh:
   ./script.sh start --scope https://target.com/api
   ./script.sh start --name alpha --scope https://api.alpha.com --ids-file ids.txt
-  ./script.sh start --gui --scope https://target.com/api
   ./script.sh
   ./script.sh resume alpha
-  ./script.sh --gui
   ./script.sh --no-tui
   ./script.sh list
 
@@ -158,24 +155,19 @@ write_session_state() {
 
 run_idwatch() {
   local no_tui="$1"
-  local gui_mode="$2"
-  shift 2
+  shift
   local -a replay_args=("$@")
   local -a cmd=(python3 idwatch.py)
-  if [ "$gui_mode" -eq 1 ]; then
-    cmd+=("${replay_args[@]}")
-  else
-    cmd+=("${replay_args[@]}")
-    if [ "$no_tui" -eq 0 ]; then
-      cmd+=(--tui)
-    fi
+  cmd+=("${replay_args[@]}")
+  if [ "$no_tui" -eq 0 ]; then
+    cmd+=(--tui)
   fi
   info "menjalankan: ${cmd[*]}"
   exec "${cmd[@]}"
 }
 
 cmd_start() {
-  local name="" base="" no_tui=0 gui_mode=0 gui_port=9001 ids_file="" profiles_file=""
+  local name="" base="" no_tui=0 ids_file="" profiles_file=""
   local -a raw_scopes=() scopes=() extra_args=()
 
   while [ $# -gt 0 ]; do
@@ -212,20 +204,6 @@ cmd_start() {
         ;;
       --tui)
         no_tui=0
-        shift
-        ;;
-      --gui)
-        gui_mode=1
-        no_tui=1
-        shift
-        ;;
-      --gui-port)
-        [ $# -ge 2 ] || die "opsi --gui-port butuh nilai"
-        gui_port="$2"
-        shift 2
-        ;;
-      --gui-port=*)
-        gui_port="${1#*=}"
         shift
         ;;
       --scope)
@@ -302,6 +280,15 @@ cmd_start() {
         ;;
       --max-body=*)
         extra_args+=(--max-body "${1#*=}")
+        shift
+        ;;
+      --min-get-resp-len)
+        [ $# -ge 2 ] || die "opsi --min-get-resp-len butuh nilai"
+        extra_args+=(--min-get-resp-len "$2")
+        shift 2
+        ;;
+      --min-get-resp-len=*)
+        extra_args+=(--min-get-resp-len "${1#*=}")
         shift
         ;;
       --max-resp-body)
@@ -440,14 +427,11 @@ cmd_start() {
   mv -f -- "${LAST_FILE}.tmp.$$" "$LAST_FILE"
 
   info "sesi '$name' siap; scope: $scope_file; base: $base"
-  if [ "$gui_mode" -eq 1 ]; then
-    replay_args=(web --port "$gui_port" "${replay_args[@]}")
-  fi
-  run_idwatch "$no_tui" "$gui_mode" "${replay_args[@]}"
+  run_idwatch "$no_tui" "${replay_args[@]}"
 }
 
 cmd_resume() {
-  local name="" base="" no_tui=0 gui_mode=0 gui_port=9001
+  local name="" base="" no_tui=0
 
   while [ $# -gt 0 ]; do
     case "$1" in
@@ -483,20 +467,6 @@ cmd_resume() {
         ;;
       --tui)
         no_tui=0
-        shift
-        ;;
-      --gui)
-        gui_mode=1
-        no_tui=1
-        shift
-        ;;
-      --gui-port)
-        [ $# -ge 2 ] || die "opsi --gui-port butuh nilai"
-        gui_port="$2"
-        shift 2
-        ;;
-      --gui-port=*)
-        gui_port="${1#*=}"
         shift
         ;;
       -*)
@@ -590,10 +560,7 @@ cmd_resume() {
   else
     info "melanjutkan sesi terakhir (base $base)"
   fi
-  if [ "$gui_mode" -eq 1 ]; then
-    replay_args=(web --port "$gui_port" "${replay_args[@]}")
-  fi
-  run_idwatch "$no_tui" "$gui_mode" "${replay_args[@]}"
+  run_idwatch "$no_tui" "${replay_args[@]}"
 }
 
 cmd_list() {
@@ -675,7 +642,7 @@ case "$1" in
   -h|--help|help)
     usage
     ;;
-  --name|--name=*|--out|--out=*|--no-tui|--tui|--gui)
+  --name|--name=*|--out|--out=*|--no-tui|--tui)
     cmd_resume "$@"
     ;;
   *)

@@ -101,6 +101,56 @@ class InputModal(ModalScreen):
         self.dismiss(None)
 
 
+class MaxLenModal(ModalScreen):
+    """Edit max_body and min_get_resp_len; dismisses a dict or None."""
+
+    BINDINGS = [
+        Binding("escape", "cancel", "Batal", show=False),
+        Binding("ctrl+s", "save", "Simpan", show=False),
+    ]
+
+    def __init__(self, max_body, min_get_resp_len):
+        super().__init__()
+        self._max_body = max_body
+        self._min_get_resp_len = min_get_resp_len
+
+    def compose(self) -> ComposeResult:
+        with Vertical(id="notes-dialog"):
+            yield Static("Batas panjang (len)", id="notes-title")
+            yield Static("max_body JSON (byte)", classes="maxlen-label")
+            yield Input(value=str(self._max_body), id="maxlen-body")
+            yield Static(
+                "min_get_resp_len GET (byte, default 700)",
+                classes="maxlen-label",
+            )
+            yield Input(value=str(self._min_get_resp_len), id="maxlen-get")
+            yield Static("enter/ctrl+s: simpan   esc: batal", id="notes-hint")
+
+    def on_mount(self):
+        self.query_one("#maxlen-body", Input).focus()
+
+    def on_input_submitted(self, event: Input.Submitted):
+        self.action_save()
+
+    def action_save(self):
+        try:
+            max_body = int(self.query_one("#maxlen-body", Input).value.strip())
+            min_get = int(self.query_one("#maxlen-get", Input).value.strip())
+        except (TypeError, ValueError):
+            self.app.notify("nilai len harus bilangan bulat", severity="error")
+            return
+        if max_body <= 0:
+            self.app.notify("max_body harus > 0", severity="error")
+            return
+        if min_get < 0:
+            self.app.notify("min_get_resp_len harus >= 0", severity="error")
+            return
+        self.dismiss({"max_body": max_body, "min_get_resp_len": min_get})
+
+    def action_cancel(self):
+        self.dismiss(None)
+
+
 class ConfirmModal(ModalScreen):
     """Yes/no confirmation modal; dismisses True on confirm, None otherwise."""
 
@@ -1689,14 +1739,21 @@ class EventsScreen(_BaseScreen):
                     resp_len = int(str(resp_len))
                 except (TypeError, ValueError):
                     resp_len = None
+            getter = getattr(source, "get_maxlen", None)
+            limit = 700
+            if callable(getter):
+                try:
+                    limit = getter()["min_get_resp_len"]
+                except (KeyError, TypeError, AttributeError):
+                    pass
             add(
                 "small-response \u2014 GET dengan response body terlalu kecil.",
                 style=f"bold {ACCENT}",
             )
             if resp_len is not None:
-                add(f"panjang response: {resp_len} byte (batas minimum 700 byte).")
+                add(f"panjang response: {resp_len} byte (batas minimum {limit} byte).")
             else:
-                add("panjang response tidak tercatat (batas minimum 700 byte).")
+                add(f"panjang response tidak tercatat (batas minimum {limit} byte).")
         elif reason == "no-seed":
             seeds = source.seeds() if hasattr(source, "seeds") else {}
             seed_list = ", ".join(sorted(seeds)) if seeds else "(kosong)"
@@ -1847,6 +1904,7 @@ HELP_TEXT = """\
   ctrl+c  Copy teks terpilih (jika ada); tanpa seleksi = force quit
   r  Refresh data
   i  Tambah seed (modal)    o  Kelola scope (overlay)
+  l  Batas panjang (len): max_body JSON & min GET response (modal)
   a  Kelola attacker profiles (modal, kredensial untuk autorize)
   A  Jalankan autorize background (hanya di screen Endpoints)
 
@@ -1873,6 +1931,15 @@ HELP_TEXT = """\
      Perubahan ditulis ke BASE.scope.txt; berlaku mulai traffic berikutnya.
      Hapus scope TIDAK menghapus baris worklist/events lama.
   Mode viewer: edit tetap persisten, berlaku untuk sesi live berikutnya.
+
+[bold]Batas Panjang (len)[/]
+  l  Modal untuk mengubah max_body (JSON) dan min_get_resp_len (GET).
+     Default: max_body=65536 byte, min_get_resp_len=700 byte.
+     min_get_resp_len hanya berlaku untuk GET: response lebih pendek
+     di-drop sebagai small-response; method lain (POST/PUT/PATCH/DELETE)
+     tidak kena aturan ini.
+     Nilai disimpan ke BASE.maxlen dan langsung berlaku untuk traffic
+     berikutnya pada sesi live; sesi viewer memakainya saat resume.
 
 [bold]Endpoints[/]
   \u2191/\u2193  Move cursor

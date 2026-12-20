@@ -10,6 +10,7 @@ from urllib.parse import urlsplit
 from .grouping import GroupingState
 from .ingest import create_ingest_server
 from .matcher import match_event, path_allowed
+from .maxlen import MaxLenConfig
 from .report import (
     EventWriter, RequestWriter, build_raw_request, read_events, truncate,
     write_grouped,
@@ -17,7 +18,7 @@ from .report import (
 from .scope import ScopeStore
 from .seeds import SeedStore
 from .status import StatusStore
-from .utils import MAX_BODY_DEFAULT, now_iso
+from .utils import now_iso
 
 
 def _sibling_path(base, filename):
@@ -78,8 +79,18 @@ def _build_main_parser():
     )
     parser.add_argument("--port", type=int, default=9000, help="Ingest port (default: 9000).")
     parser.add_argument(
-        "--max-body", type=int, default=MAX_BODY_DEFAULT, metavar="BYTES",
-        help="Max JSON body bytes to scan (default: 65536).",
+        "--max-body", type=int, default=None, metavar="BYTES",
+        help=(
+            "Max JSON body bytes to scan. Overrides BASE.maxlen for this run "
+            "(default: BASE.maxlen, else 65536)."
+        ),
+    )
+    parser.add_argument(
+        "--min-get-resp-len", type=int, default=None, metavar="BYTES",
+        help=(
+            "Minimum GET response length to keep. Overrides BASE.maxlen for "
+            "this run (default: BASE.maxlen, else 700)."
+        ),
     )
     parser.add_argument(
         "--max-resp-body", type=int, default=65536, metavar="BYTES",
@@ -290,11 +301,21 @@ def _run_server(argv):
     parser = _build_main_parser()
     args = parser.parse_args(argv)
 
-    if args.max_body <= 0:
+    if args.max_body is not None and args.max_body <= 0:
         parser.error("--max-body must be greater than 0")
+    if args.min_get_resp_len is not None and args.min_get_resp_len < 0:
+        parser.error("--min-get-resp-len must be 0 or greater")
     if args.max_resp_body < 0:
         parser.error("--max-resp-body must be 0 or greater")
     # --learn accepted; positional learning is intentionally inactive by default.
+
+    # Length limits: CLI flags win for this run, otherwise BASE.maxlen, else
+    # the historical defaults (65536 / 700). The TUI mutates this same object.
+    maxlen = MaxLenConfig.load(args.out + ".maxlen")
+    if args.max_body is not None:
+        maxlen.max_body = args.max_body
+    if args.min_get_resp_len is not None:
+        maxlen.min_get_resp_len = args.min_get_resp_len
 
     try:
         scope_store = ScopeStore(
@@ -339,6 +360,7 @@ def _run_server(argv):
             ids_file=ids_file, profiles_file=profiles_file,
             worklist_path=args.out + ".csv",
             status_store=status_store,
+            maxlen=maxlen,
         )
 
     def process(event):
@@ -396,7 +418,10 @@ def _run_server(argv):
             # can have meaningful empty responses (204, 304, etc.).
             resp_len = _as_int_or_blank(event.get("resp_len"))
             method_upper = (method or "").upper()
-            if method_upper == "GET" and (resp_len is None or resp_len < 700):
+            if method_upper == "GET" and (
+                not isinstance(resp_len, int)
+                or resp_len < maxlen.min_get_resp_len
+            ):
                 record(False, reason="small-response")
                 return
 
@@ -407,8 +432,8 @@ def _run_server(argv):
             body = event.get("body")
             if body is not None and not isinstance(body, str):
                 body = None
-            if isinstance(body, str) and args.max_body > 0:
-                if len(body.encode("utf-8", "ignore")) > args.max_body:
+            if isinstance(body, str) and maxlen.max_body > 0:
+                if len(body.encode("utf-8", "ignore")) > maxlen.max_body:
                     body = None
             resp_body = event.get("resp_body")
             if resp_body is not None and not isinstance(resp_body, str):
@@ -576,62 +601,6 @@ def _run_server(argv):
     return 0
 
 
-def _run_web(argv):
-    """Run the web GUI server over an existing report."""
-    parser = argparse.ArgumentParser(
-        prog="idwatch.py web",
-        description=(
-            "Serve a web GUI over an existing idwatch report. "
-            "Binds to 127.0.0.1 only."
-        ),
-    )
-    parser.add_argument(
-        "--out", default="report", metavar="BASE",
-        help="Report base path to read (default: report).",
-    )
-    parser.add_argument(
-        "--port", type=int, default=9001, metavar="PORT",
-        help="HTTP port (default: 9001).",
-    )
-    parser.add_argument(
-        "--ids-file", default=None, metavar="PATH",
-        help="Seed file (default: ids.txt beside --out).",
-    )
-    parser.add_argument(
-        "--profiles-file", default=None, metavar="PATH",
-        help="Attacker credential profiles file (default: profiles.yaml beside --out).",
-    )
-    args = parser.parse_args(argv)
-
-    base = args.out
-    events_path = base + ".events.csv"
-    if not os.path.exists(events_path):
-        print(f"[error] {events_path} not found", file=sys.stderr)
-        return 2
-
-    try:
-        from .web.server import run
-    except ImportError as exc:
-        print(
-            "Web GUI requires 'fastapi' and 'uvicorn'. "
-            "Install with: pip install fastapi uvicorn",
-            file=sys.stderr,
-        )
-        return 1
-
-    ids_file = args.ids_file or _sibling_path(base, "ids.txt")
-    profiles_file = args.profiles_file or _sibling_path(base, "profiles.yaml")
-
-    print(
-        f"[web] serving {base} on http://127.0.0.1:{args.port}",
-        file=sys.stderr,
-        flush=True,
-    )
-    run(base, host="127.0.0.1", port=args.port,
-        ids_file=ids_file, profiles_file=profiles_file)
-    return 0
-
-
 def main(argv=None):
     if argv is None:
         argv = sys.argv[1:]
@@ -639,6 +608,4 @@ def main(argv=None):
         return _run_export(argv[1:])
     if argv and argv[0] == "tui":
         return _run_tui_viewer(argv[1:])
-    if argv and argv[0] == "web":
-        return _run_web(argv[1:])
     return _run_server(argv)

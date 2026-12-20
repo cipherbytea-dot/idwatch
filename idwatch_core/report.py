@@ -146,8 +146,9 @@ class RequestWriter:
     """Append full HTTP requests per scope under BASE.bodies/<scope>.txt.
 
     Each entry is one complete raw HTTP request followed by a `---` delimiter
-    on its own line. Only matched events (scope + seed + resp_len >= 700 and
-    other ingest filters) are written.
+    on its own line. Only matched events (scope + seed + resp_len >=
+    configured minimum GET length, default 700, and other ingest filters)
+    are written.
     """
 
     def __init__(self, base):
