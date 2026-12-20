@@ -11,7 +11,8 @@ from .grouping import GroupingState
 from .ingest import create_ingest_server
 from .matcher import match_event, path_allowed
 from .report import (
-    EventWriter, RequestWriter, read_events, truncate, write_grouped,
+    EventWriter, RequestWriter, build_raw_request, read_events, truncate,
+    write_grouped,
 )
 from .scope import ScopeStore
 from .seeds import SeedStore
@@ -107,6 +108,40 @@ def _as_int_or_blank(value):
     if isinstance(value, float) and value == value:
         return int(value)
     return ""
+
+
+def _raw_response_text(event):
+    """Response status line + Content-Type + raw body from live mirrored data."""
+    status = event.get("status")
+    if status in (None, ""):
+        status = event.get("http_status")
+    status_text = "" if status in (None, "") else str(status)
+    resp_len = event.get("resp_len")
+    ctype = event.get("resp_content_type")
+    if not isinstance(ctype, str):
+        ctype = ""
+    line = f"HTTP {status_text or '?'}"
+    if resp_len not in (None, ""):
+        line += f"  resp_len={resp_len}"
+    lines = [line]
+    if ctype:
+        lines.append(f"Content-Type: {ctype}")
+    lines.append("")
+    body = event.get("resp_body")
+    if isinstance(body, str) and body:
+        lines.append(body)
+    return "\n".join(lines)
+
+
+def _request_text_for_row(row):
+    """Rebuild raw request display from an events.csv row (viewer mode)."""
+    return build_raw_request({
+        "method": row.get("method"),
+        "url": row.get("url"),
+        "content_type": row.get("content_type"),
+        "body": row.get("example_body") or row.get("body"),
+        "raw_request": row.get("raw_request") or "",
+    })
 
 
 def _state_from_rows(rows):
@@ -243,6 +278,9 @@ def _run_tui_viewer(argv):
             "tags": row.get("tags") or "",
             "matched": bool(seeds),
             "reason": "" if seeds else "skip",
+            "resp_len": row.get("resp_len") or "",
+            "req_text": _request_text_for_row(row),
+            "resp_text": _raw_response_text(row),
         })
     IdWatchApp(source).run()
     return 0
@@ -333,6 +371,9 @@ def _run_server(argv):
                     "template": template or path_only, "url": url,
                     "http_status": status, "seed": seed, "tags": tags,
                     "matched": matched, "reason": reason,
+                    "resp_len": _as_int_or_blank(event.get("resp_len")),
+                    "req_text": build_raw_request(event),
+                    "resp_text": _raw_response_text(event),
                 })
 
             source = event.get("source")

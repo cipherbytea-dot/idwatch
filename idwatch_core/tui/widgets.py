@@ -527,18 +527,32 @@ class EventLog(DataTable):
         self._rendered = 0
         self._fresh_until = {}
         self._last_width = 0
+        # Number of upcoming RowHighlighted messages caused by our own
+        # programmatic cursor moves (follow snap / cursor restore).
+        self._prog_highlights = 0
 
     def on_mount(self):
         self.add_columns("Time", "Method", "Path", "Seed", "HTTP", "Result")
+
+    def _prog_move(self, row):
+        """Move cursor programmatically without counting as user input."""
+        if (self.cursor_type == "row" and 0 <= row < self.row_count
+                and row != self.cursor_row):
+            self._prog_highlights += 1
+        self.move_cursor(row=row, animate=False)
+
+    def consume_programmatic_highlight(self):
+        """True when the latest RowHighlighted came from our own move."""
+        if self._prog_highlights > 0:
+            self._prog_highlights -= 1
+            return True
+        return False
 
     def on_resize(self, event):
         width = self.size.width
         if width and width != self._last_width and self.events:
             self._last_width = width
-            cursor = self.cursor_row
             self.rebuild(self.events)
-            if self.events:
-                self.move_cursor(row=min(cursor, len(self.events) - 1), animate=False)
 
     def _fit_widths(self):
         width = self.size.width
@@ -588,6 +602,7 @@ class EventLog(DataTable):
         )
 
     def rebuild(self, events):
+        cursor = self.cursor_row if self.row_count else 0
         self.clear()
         self._fresh_until = {}
         self.events = list(events)
@@ -595,6 +610,8 @@ class EventLog(DataTable):
             self.add_row(*self._row_cells(event), height=1)
         self._rendered = len(self.events)
         self._last_width = self.size.width or 0
+        if self.events:
+            self._prog_move(min(cursor, len(self.events) - 1))
 
     def append_new(self, events, follow=True):
         self.events = list(events)
@@ -612,9 +629,11 @@ class EventLog(DataTable):
         if added:
             # Short highlight for freshly arrived rows, then redraw dimmer.
             self.set_timer(FRESH_WINDOW_SECONDS + 0.05, self._expire_fresh)
-        if follow and self.row_count:
-            self.move_cursor(row=self.row_count - 1, animate=False)
-            self.scroll_end(animate=False)
+            # Follow only when rows actually arrived; never yank the cursor
+            # back to the bottom on idle 500ms refresh ticks.
+            if follow and self.row_count:
+                self._prog_move(self.row_count - 1)
+                self.scroll_end(animate=False)
 
     def _expire_fresh(self):
         if not self._fresh_until:
@@ -629,4 +648,4 @@ class EventLog(DataTable):
         for i, event in enumerate(self.events):
             self.add_row(*self._row_cells(event, fresh=i in self._fresh_until), height=1)
         if self.events:
-            self.move_cursor(row=min(cursor, len(self.events) - 1), animate=False)
+            self._prog_move(min(cursor, len(self.events) - 1))

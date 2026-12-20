@@ -286,7 +286,8 @@ section, urutan method tetap (`DELETE → PUT → PATCH → POST → GET → HEA
 | `a` | Modal attacker profiles (kredensial autorize): `n` baru, `e` edit, `d` hapus, `enter` detail, `esc` tutup (di Endpoints gunakan huruf kecil `a`) |
 | `Shift+A` | Di Endpoints: jalankan `autorize` background untuk semua worklist target; notifikasi `Autorize started` lalu `Findings ready: <folder target>/findings.html` (log `findings.log`). Di screen lain `Shift+A`/`A` tetap membuka modal profiles |
 | `↑` `↓` | Navigasi baris / pilih scope |
-| `enter` | Di Endpoints: tampilkan/sembunyikan detail panel; di Coverage/Sitemap: expand/collapse |
+| `enter` | Di Endpoints: tampilkan/sembunyikan detail panel; di Events: tampilkan/sembunyikan panel alasan + Request/Response; di Coverage/Sitemap: expand/collapse |
+| `←` `→` | Di Events (panel detail terbuka): fokus pane Request / Response; `↑`/`↓`/PageUp/PageDown` scroll pane |
 | `/` | Filter teks (Endpoints / Events) |
 | `esc` | Tutup filter input, atau bersihkan filter prefix di Endpoints |
 | `t` / `m` | Cycle filter hint (`all/MT/BULK`) / method |
@@ -294,7 +295,7 @@ section, urutan method tetap (`DELETE → PUT → PATCH → POST → GET → HEA
 | `n` | Edit notes baris terpilih (modal input) |
 | `u` | Toggle filter "hanya TODO" |
 | `c` / `C` | Copy `example_url` / `example_body` (Events: copy event; Coverage: copy semua endpoint seed) |
-| `f` | Toggle auto-follow di screen Events |
+| `f` | Toggle auto-follow di screen Events (klik/panah mem-pause follow otomatis) |
 | `ctrl+d` | Clear history TUI dengan konfirmasi (tersedia di Endpoints dan Events); CSV/sidecar/report tidak dihapus |
 | `g` | Di Sitemap: buka Endpoints terfilter prefix path node terpilih (tampil di header; `esc` clear) |
 
@@ -302,6 +303,13 @@ Detail panel menampilkan `keys:` (nama param query untuk query, `body_keys` untu
 `(path)` untuk path, gabungan untuk mixed), tracking `status` + `notes`, dan `hint:` untuk
 `mismatch-test` / `bulk` hanya saat berlaku. Tag `BOLA-candidate` tidak ditampilkan; HTTP
 code baseline vs attacker ada di screen Compare (`5`).
+
+**Screen Events:** feed live satu baris per event (termasuk yang di-drop). `enter` membuka panel
+di bawah tabel: alasan di atas (`out-of-scope` sebut scope aktif, `small-response` sebut `resp_len`
+byte, `no-seed` sebut nilai event + seed terkonfigurasi), lalu pane **Request** (kiri) dan
+**Response** (kanan) berisi request/response mentah dari live mirror (tidak dimodifikasi, tidak
+dipotong; scroll per pane dengan `←`/`→` fokus lalu `↑`/`↓`/PageUp/PageDown`). Klik/panah
+mem-pause follow; `f` lanjut.
 
 **Screen Sitemap:** pohon `host → segmen path → template utuh → method` yang dibentuk hanya
 dari kandidat worklist. Tiap node menampilkan rollup `endpoints` + `todo/tested/vuln/safe/skip`;

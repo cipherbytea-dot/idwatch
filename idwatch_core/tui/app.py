@@ -136,6 +136,40 @@ Screen {
     padding: 0;
     overflow-y: auto;
 }
+#event-detail-wrap {
+    height: auto;
+    max-height: 60%;
+    width: 1fr;
+}
+#event-detail {
+    height: auto;
+    max-height: 6;
+    width: 1fr;
+    border-top: solid #414868;
+    border-title-align: left;
+    padding: 0 1;
+    overflow-y: auto;
+    background: #1a1b26;
+}
+#event-bodies {
+    height: 12;
+    width: 1fr;
+    layout: horizontal;
+}
+.event-pane {
+    width: 1fr;
+    height: 1fr;
+    border: round #414868;
+    border-title-align: center;
+    padding: 0 1;
+    margin-right: 1;
+    overflow-y: auto;
+    background: #1a1b26;
+}
+#event-req-body, #event-resp-body {
+    height: auto;
+    width: 1fr;
+}
 #help {
     padding: 0 1;
     height: 1fr;

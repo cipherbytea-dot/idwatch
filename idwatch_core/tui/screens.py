@@ -1477,11 +1477,15 @@ class EventsScreen(_BaseScreen):
     SCREEN_LABEL = "Events"
     LEGEND = [
         ("1-5/?", "screens"), ("f", "follow"), ("/", "filter"),
+        ("enter", "detail"), ("\u2190/\u2192", "req/resp"),
         ("ctrl+d", "clear"), ("c", "copy"), ("q", "quit"),
     ]
     BINDINGS = [
         Binding("f", "toggle_follow", "Follow", show=False),
         Binding("slash", "open_filter", "Filter", show=False),
+        Binding("enter", "toggle_detail", "Detail", show=False),
+        Binding("left", "focus_request", "Request pane", show=False),
+        Binding("right", "focus_response", "Response pane", show=False),
         Binding("ctrl+d", "clear_history", "Clear history", show=False),
         Binding("c", "copy_event", "Copy event", show=False),
         Binding("escape", "close_filter", "Close filter", show=False),
@@ -1495,12 +1499,27 @@ class EventsScreen(_BaseScreen):
 
     def compose_body(self):
         yield EventLog(id="events")
+        with Vertical(id="event-detail-wrap", classes="hidden"):
+            yield Static("", id="event-detail")
+            with Horizontal(id="event-bodies"):
+                with VerticalScroll(classes="event-pane", id="event-req-pane"):
+                    yield Static("", id="event-req-body")
+                with VerticalScroll(classes="event-pane", id="event-resp-pane"):
+                    yield Static("", id="event-resp-body")
         yield Input(placeholder="filter events...", id="filter")
 
     def panel_title(self):
         return title_text("Events", "all \u00b7 follow", 0)
 
     def on_mount(self):
+        detail = self.query_one("#event-detail", Static)
+        detail.border_title = Text("Kenapa?", style=f"bold {ACCENT}")
+        self.query_one("#event-req-pane", VerticalScroll).border_title = (
+            Text("REQUEST (live)", style=f"bold {ACCENT}")
+        )
+        self.query_one("#event-resp-pane", VerticalScroll).border_title = (
+            Text("RESPONSE (live)", style=f"bold {ACCENT}")
+        )
         self.refresh_from_source(force=True)
         self.query_one("#events", EventLog).focus()
 
@@ -1538,6 +1557,161 @@ class EventsScreen(_BaseScreen):
             log.append_new(events, follow=self.follow)
         self._filtered = events
         self._update_chrome(events)
+        self._refresh_detail()
+
+    def _selected_event(self):
+        log = self.query_one("#events", EventLog)
+        row = log.cursor_row
+        if 0 <= row < len(self._filtered):
+            return self._filtered[row]
+        return None
+
+    def _detail_text(self, event):
+        if event is None:
+            return Text("Belum ada event dipilih.", style=DIMMED)
+        text = Text()
+
+        def add(line, style=DIMMED):
+            if text:
+                text.append("\n")
+            text.append(line, style=style)
+
+        if event.get("matched"):
+            add(
+                f"match \u00b7 seed={event.get('seed') or '-'} \u00b7 "
+                f"http_status={event.get('http_status') or '-'} \u00b7 "
+                f"tags={event.get('tags') or '-'}",
+                style=TEXT,
+            )
+            return text
+
+        source = _source(self)
+        reason = event.get("reason") or "skip"
+        if reason == "out-of-scope":
+            scopes = source.scope_values() if hasattr(source, "scope_values") else []
+            add(
+                "out-of-scope \u2014 URL tidak masuk scope aktif.",
+                style=f"bold {ACCENT}",
+            )
+            add("scope aktif: " + (", ".join(scopes) if scopes else "(kosong)"))
+        elif reason == "small-response":
+            resp_len = event.get("resp_len")
+            if not isinstance(resp_len, int):
+                try:
+                    resp_len = int(str(resp_len))
+                except (TypeError, ValueError):
+                    resp_len = None
+            add(
+                "small-response \u2014 GET dengan response body terlalu kecil.",
+                style=f"bold {ACCENT}",
+            )
+            if resp_len is not None:
+                add(f"panjang response: {resp_len} byte (batas minimum 700 byte).")
+            else:
+                add("panjang response tidak tercatat (batas minimum 700 byte).")
+        elif reason == "no-seed":
+            seeds = source.seeds() if hasattr(source, "seeds") else {}
+            seed_list = ", ".join(sorted(seeds)) if seeds else "(kosong)"
+            add(
+                "no-seed \u2014 tidak ada seed yang cocok di path, query, atau body.",
+                style=f"bold {ACCENT}",
+            )
+            add(
+                f"nilai dalam event (belum cocok): "
+                f"{event.get('url') or event.get('template') or '-'}",
+                style=TEXT,
+            )
+            add(f"seed terkonfigurasi: {seed_list}", style=SEED_MATCH)
+        elif reason == "filtered":
+            add(
+                "filtered \u2014 path ditolak filter --include/--exclude.",
+                style=f"bold {ACCENT}",
+            )
+        elif reason == "source":
+            add(
+                "source \u2014 bukan dari proxy; di-drop karena --proxy-only.",
+                style=f"bold {ACCENT}",
+            )
+        elif reason == "error":
+            add("error \u2014 payload event gagal diproses.", style=f"bold {ACCENT}")
+        else:
+            add(f"{reason} \u2014 event terlewati.", style=f"bold {ACCENT}")
+        return text
+
+    @staticmethod
+    def _raw_body_text(value, empty_label="(kosong)"):
+        """Raw unmodified body (no pretty-print, no truncation)."""
+        if value is None:
+            return Text(empty_label, style=DIMMED)
+        text = str(value)
+        if not text:
+            return Text(empty_label, style=DIMMED)
+        return Text(text, style=TEXT)
+
+    def _request_text(self, event):
+        if event is None:
+            return Text("Belum ada event dipilih.", style=DIMMED)
+        raw = event.get("req_text")
+        if raw is None:
+            return self._raw_body_text("", "(request tidak tersedia)")
+        return self._raw_body_text(raw, "(request kosong)")
+
+    def _response_text(self, event):
+        if event is None:
+            return Text("Belum ada event dipilih.", style=DIMMED)
+        raw = event.get("resp_text")
+        if raw is None:
+            return self._raw_body_text("", "(response tidak tersedia)")
+        return self._raw_body_text(raw, "(response kosong)")
+
+    def _refresh_detail(self):
+        wrap = self.query_one("#event-detail-wrap", Vertical)
+        if wrap.has_class("hidden"):
+            return
+        event = self._selected_event()
+        self.query_one("#event-detail", Static).update(self._detail_text(event))
+        self.query_one("#event-req-body", Static).update(self._request_text(event))
+        self.query_one("#event-resp-body", Static).update(self._response_text(event))
+
+    def action_toggle_detail(self):
+        wrap = self.query_one("#event-detail-wrap", Vertical)
+        wrap.toggle_class("hidden")
+        if not wrap.has_class("hidden"):
+            self._refresh_detail()
+        else:
+            focused = self.focused
+            if focused is not None and focused.id in (
+                "event-req-pane", "event-resp-pane", "event-req-body",
+                "event-resp-body",
+            ):
+                self.query_one("#events", EventLog).focus()
+
+    def action_focus_request(self):
+        wrap = self.query_one("#event-detail-wrap", Vertical)
+        if wrap.has_class("hidden"):
+            return
+        self.query_one("#event-req-pane", VerticalScroll).focus()
+
+    def action_focus_response(self):
+        wrap = self.query_one("#event-detail-wrap", Vertical)
+        if wrap.has_class("hidden"):
+            return
+        self.query_one("#event-resp-pane", VerticalScroll).focus()
+
+    def on_data_table_row_highlighted(self, event: DataTable.RowHighlighted):
+        if event.data_table.id != "events":
+            return
+        log = self.query_one("#events", EventLog)
+        programmatic = log.consume_programmatic_highlight()
+        if not programmatic and self.follow:
+            self.follow = False
+            self._update_chrome(self._filtered)
+        self._refresh_detail()
+
+    def on_data_table_row_selected(self, event: DataTable.RowSelected):
+        if event.data_table.id != "events":
+            return
+        self.action_toggle_detail()
 
     def action_toggle_follow(self):
         self.follow = not self.follow
@@ -1648,6 +1822,11 @@ HELP_TEXT = """\
 [bold]Events[/]
   f  Toggle follow         \u2191/\u2193  Scroll (when paused)
   /  Filter                c  Copy selected event
+  enter  Tampilkan / sembunyikan panel alasan + Request / Response
+  Panel detail: alasan di atas; Request (kiri) dan Response (kanan)
+  berisi data live mentah (tidak dimodifikasi), bisa di-scroll.
+  \u2190 / \u2192  Fokus ke pane Request / Response; \u2191/\u2193/PageUp/PageDown scroll.
+  Klik / panah mem-pause follow; tekan f untuk lanjut ikut.
   ctrl+d  Clear history TUI (konfirmasi; CSV tidak dihapus)
 
 [bold]Sitemap[/]
