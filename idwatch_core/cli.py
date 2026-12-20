@@ -576,6 +576,62 @@ def _run_server(argv):
     return 0
 
 
+def _run_web(argv):
+    """Run the web GUI server over an existing report."""
+    parser = argparse.ArgumentParser(
+        prog="idwatch.py web",
+        description=(
+            "Serve a web GUI over an existing idwatch report. "
+            "Binds to 127.0.0.1 only."
+        ),
+    )
+    parser.add_argument(
+        "--out", default="report", metavar="BASE",
+        help="Report base path to read (default: report).",
+    )
+    parser.add_argument(
+        "--port", type=int, default=9001, metavar="PORT",
+        help="HTTP port (default: 9001).",
+    )
+    parser.add_argument(
+        "--ids-file", default=None, metavar="PATH",
+        help="Seed file (default: ids.txt beside --out).",
+    )
+    parser.add_argument(
+        "--profiles-file", default=None, metavar="PATH",
+        help="Attacker credential profiles file (default: profiles.yaml beside --out).",
+    )
+    args = parser.parse_args(argv)
+
+    base = args.out
+    events_path = base + ".events.csv"
+    if not os.path.exists(events_path):
+        print(f"[error] {events_path} not found", file=sys.stderr)
+        return 2
+
+    try:
+        from .web.server import run
+    except ImportError as exc:
+        print(
+            "Web GUI requires 'fastapi' and 'uvicorn'. "
+            "Install with: pip install fastapi uvicorn",
+            file=sys.stderr,
+        )
+        return 1
+
+    ids_file = args.ids_file or _sibling_path(base, "ids.txt")
+    profiles_file = args.profiles_file or _sibling_path(base, "profiles.yaml")
+
+    print(
+        f"[web] serving {base} on http://127.0.0.1:{args.port}",
+        file=sys.stderr,
+        flush=True,
+    )
+    run(base, host="127.0.0.1", port=args.port,
+        ids_file=ids_file, profiles_file=profiles_file)
+    return 0
+
+
 def main(argv=None):
     if argv is None:
         argv = sys.argv[1:]
@@ -583,4 +639,6 @@ def main(argv=None):
         return _run_export(argv[1:])
     if argv and argv[0] == "tui":
         return _run_tui_viewer(argv[1:])
+    if argv and argv[0] == "web":
+        return _run_web(argv[1:])
     return _run_server(argv)

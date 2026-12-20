@@ -1,0 +1,164 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>idwatch — Web GUI</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<div class="shell">
+  <aside class="sidebar">
+    <div class="brand">idwatch</div>
+    <nav class="nav">
+      <a href="#" class="nav-item active" data-tab="endpoints">Endpoints</a>
+      <a href="#" class="nav-item" data-tab="compare">Compare</a>
+      <a href="#" class="nav-item" data-tab="coverage">Coverage</a>
+      <a href="#" class="nav-item" data-tab="events">Events</a>
+      <a href="#" class="nav-item" data-tab="scope">Scope</a>
+      <a href="#" class="nav-item" data-tab="seeds">Seeds</a>
+    </nav>
+    <div class="stats">
+      <div class="stat">
+        <div class="stat-value" id="stat-events">—</div>
+        <div class="stat-label">events</div>
+      </div>
+      <div class="stat">
+        <div class="stat-value" id="stat-matched">—</div>
+        <div class="stat-label">matched</div>
+      </div>
+      <div class="stat">
+        <div class="stat-value" id="stat-unchecked">—</div>
+        <div class="stat-label">belum dicek</div>
+      </div>
+    </div>
+  </aside>
+
+  <main class="main">
+    <header class="bar">
+      <h1 class="bar-title" id="page-title">Endpoints</h1>
+      <div class="bar-actions"></div>
+    </header>
+
+    <section class="panel" id="tab-endpoints">
+      <div class="toolbar">
+        <input type="text" id="filter-endpoints" placeholder="Filter method/template/seed/tag...">
+        <select id="filter-status">
+          <option value="all">Semua status</option>
+          <option value="TODO">TODO</option>
+          <option value="TESTED">TESTED</option>
+          <option value="VULN">VULN</option>
+          <option value="SAFE">SAFE</option>
+          <option value="SKIP">SKIP</option>
+        </select>
+      </div>
+      <table class="data-table" id="table-endpoints">
+        <thead>
+          <tr>
+            <th>#</th>
+            <th>Method</th>
+            <th>Template</th>
+            <th>Profile</th>
+            <th>Base</th>
+            <th>Atk</th>
+            <th>Check</th>
+            <th>Body</th>
+            <th>Tags</th>
+            <th>Hits</th>
+            <th>URL</th>
+          </tr>
+        </thead>
+        <tbody></tbody>
+      </table>
+    </section>
+
+    <section class="panel hidden" id="tab-compare">
+      <div class="toolbar">
+        <input type="text" id="filter-compare" placeholder="Filter findings...">
+      </div>
+      <table class="data-table" id="table-compare">
+        <thead>
+          <tr>
+            <th>#</th>
+            <th>Method</th>
+            <th>Template</th>
+            <th>Profile</th>
+            <th>Base</th>
+            <th>Atk</th>
+            <th>Check</th>
+            <th>Body</th>
+          </tr>
+        </thead>
+        <tbody></tbody>
+      </table>
+      <div class="panes">
+        <div class="pane">
+          <div class="pane-title">Baseline (victim)</div>
+          <pre class="pane-body" id="pane-baseline"></pre>
+        </div>
+        <div class="pane">
+          <div class="pane-title">Attacker (replay)</div>
+          <pre class="pane-body" id="pane-attacker"></pre>
+        </div>
+      </div>
+      <div class="pane">
+        <div class="pane-title">Body comparison</div>
+        <pre class="pane-body" id="pane-diff"></pre>
+      </div>
+    </section>
+
+    <section class="panel hidden" id="tab-coverage">
+      <table class="data-table" id="table-coverage">
+        <thead>
+          <tr><th>Seed</th><th>Method</th><th>Template</th><th>Hits</th></tr>
+        </thead>
+        <tbody></tbody>
+      </table>
+    </section>
+
+    <section class="panel hidden" id="tab-events">
+      <table class="data-table" id="table-events">
+        <thead>
+          <tr><th>Time</th><th>Method</th><th>Template</th><th>Status</th><th>Seed</th><th>Tags</th></tr>
+        </thead>
+        <tbody></tbody>
+      </table>
+    </section>
+
+    <section class="panel hidden" id="tab-scope">
+      <div class="toolbar">
+        <input type="text" id="scope-input" placeholder="Masukkan scope (domain atau URL prefix)">
+        <button class="btn" id="scope-add">Tambah scope</button>
+      </div>
+      <table class="data-table" id="table-scope">
+        <thead>
+          <tr><th>Scope</th><th>Aksi</th></tr>
+        </thead>
+        <tbody></tbody>
+      </table>
+      <p class="hint">Scope yang dihapus hanya mengubah file dan memori; baris events lama tidak dihapus.</p>
+    </section>
+
+    <section class="panel hidden" id="tab-seeds">
+      <div class="toolbar">
+        <input type="text" id="seed-input" placeholder="Masukkan seed (nilai atau label=nilai)">
+        <button class="btn" id="seed-add">Tambah seed</button>
+      </div>
+      <table class="data-table" id="table-seeds">
+        <thead>
+          <tr><th>Seed</th></tr>
+        </thead>
+        <tbody></tbody>
+      </table>
+      <p class="hint">Seed baru berlaku untuk traffic berikutnya; traffic lama tidak di-scan ulang.</p>
+    </section>
+
+  </main>
+</div>
+
+<script src="/static/app.js"></script>
+</body>
+</html>
