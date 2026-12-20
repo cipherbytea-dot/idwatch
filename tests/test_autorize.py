@@ -385,7 +385,69 @@ class TestPlanJobs(unittest.TestCase):
         self.assertEqual(profiles, [{
             "name": "attacker",
             "headers": {"Cookie": "a=1", "X-CSRF-Token": "tok"},
+            "enabled": True,
         }])
+
+    def test_load_profiles_enabled_flag_and_string_values(self):
+        path = self.dir / "profiles.yaml"
+        path.write_text(
+            "profiles:\n"
+            "  - name: profile_off\n"
+            "    enabled: false\n"
+            "    headers:\n"
+            "      Cookie: b=2\n"
+            "  - name: profile_on\n"
+            "    enabled: true\n"
+            "    headers:\n"
+            "      Cookie: c=3\n"
+            "  - name: string_off\n"
+            "    enabled: 'false'\n"
+            "    headers:\n"
+            "      Cookie: d=4\n",
+            encoding="utf-8",
+        )
+        profiles = load_profiles(str(path))
+        self.assertEqual(
+            [(p["name"], p["enabled"]) for p in profiles],
+            [("profile_off", False), ("profile_on", True),
+             ("string_off", False)],
+        )
+
+    def test_plan_jobs_skips_disabled_profile(self):
+        disabled = {
+            "name": "disabled",
+            "headers": {"Cookie": "attacker=9"},
+            "enabled": False,
+        }
+        jobs, _ = plan_jobs(
+            self.rows, self.raws, self.profiles + [disabled],
+        )
+        self.assertEqual(len(jobs), 4)
+        self.assertFalse(any(j["profile"] == "disabled" for j in jobs))
+
+    def test_cli_rejects_when_all_profiles_disabled(self):
+        worklist = self.dir / "worklist.csv"
+        worklist.write_text(
+            "method,template,body_keys,query_keys,example_url\n"
+            "GET,/api/a,,,http://target.test/api/a\n",
+            encoding="utf-8",
+        )
+        profiles = self.dir / "profiles.yaml"
+        profiles.write_text(
+            "profiles:\n"
+            "  - name: disabled_only\n"
+            "    enabled: false\n"
+            "    headers:\n"
+            "      Cookie: a=1\n",
+            encoding="utf-8",
+        )
+        with mock.patch("sys.stderr"):
+            code = cli.main([
+                "--worklist", str(worklist),
+                "--profiles", str(profiles),
+                "--out", str(self.dir / "findings"),
+            ])
+        self.assertEqual(code, 1)
 
 
 class TestReplayHTTP(unittest.TestCase):

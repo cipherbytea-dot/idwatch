@@ -114,8 +114,21 @@ def load_worklist(path):
         return list(csv.DictReader(fh))
 
 
+def _parse_enabled(value):
+    """Profile enabled flag; absent/invalid defaults to enabled (backward compat)."""
+    if value is None:
+        return True
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, (int, float)):
+        return bool(value)
+    if isinstance(value, str):
+        return value.strip().lower() not in ("false", "0", "no", "off")
+    return True
+
+
 def load_profiles(path):
-    """Read attacker profiles YAML: profiles: [{name, headers}]."""
+    """Read attacker profiles YAML: profiles: [{name, headers, enabled}]."""
     import yaml
 
     if not os.path.exists(path):
@@ -140,7 +153,11 @@ def load_profiles(path):
                 if not key_text:
                     continue
                 headers[key_text] = "" if value is None else str(value)
-        profiles.append({"name": name, "headers": headers})
+        profiles.append({
+            "name": name,
+            "headers": headers,
+            "enabled": _parse_enabled(item.get("enabled")),
+        })
     return profiles
 
 
@@ -446,6 +463,8 @@ def plan_jobs(worklist_rows, raw_requests, profiles, baseline_responses=None):
             _baseline_key(row.get("method"), row.get("example_url"))
         ) or {}
         for profile in profiles:
+            if profile.get("enabled", True) is False:
+                continue
             profile_headers = profile.get("headers") or {}
             # Choose the matching baseline raw request with the most profile
             # header overlap; conditional replacement happens on that exact

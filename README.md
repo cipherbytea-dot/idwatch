@@ -393,7 +393,10 @@ output mencatat HTTP code baseline vs attacker, request/response body baseline (
 1. Selesaikan capture di `idwatch` sampai worklist tersedia (`BASE.csv`).
 2. Tekan `a` untuk membuka modal Attacker Profiles dan isi `profiles.yaml` target.
    `Key` = nama header persis Burp (`Cookie`, `Authorization`, `X-CSRF-Token`, ...), `Value` =
-   nilai mentah. Key duplikat ditimpa.
+   nilai mentah. Key duplikat ditimpa. Tiap profil punya field `enabled` (default `true`
+   bila field tidak ada); profil `enabled: false` tetap tersimpan tapi di-skip oleh
+   autorize/replay. Checkbox Enabled di editor dan kolom Status di daftar profil mengatur
+   serta menampilkan state ini.
 3. Di screen Endpoints tekan `Shift+A`. TUI menjalankan background:
    `python -m autorize.autorize --worklist <BASE.csv> --profiles <profiles.yaml> --out <folder target>/findings`.
 4. Notifikasi menampilkan `Autorize started (log: ...)` lalu

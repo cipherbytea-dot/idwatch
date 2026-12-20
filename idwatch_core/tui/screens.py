@@ -8,7 +8,7 @@ from textual.app import ComposeResult
 from textual.binding import Binding
 from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.screen import ModalScreen, Screen
-from textual.widgets import Button, DataTable, Input, OptionList, Static
+from textual.widgets import Button, Checkbox, DataTable, Input, OptionList, Static
 from textual.widgets.option_list import Option
 
 from ..sitemap import build_tree, total_counts, total_nodes
@@ -338,7 +338,7 @@ class AttackerProfileModal(ModalScreen):
     def on_mount(self):
         table = self.query_one("#profiles-table", DataTable)
         table.cursor_type = "row"
-        table.add_columns("#", "Profile", "Headers")
+        table.add_columns("#", "Profile", "Status", "Headers")
         self._reload()
         table.focus()
 
@@ -358,6 +358,7 @@ class AttackerProfileModal(ModalScreen):
             table.add_row(
                 str(index + 1),
                 profile["name"],
+                "enabled" if profile.get("enabled", True) else "disabled",
                 str(len(profile.get("headers") or {})),
             )
         if self._profiles:
@@ -384,11 +385,12 @@ class AttackerProfileModal(ModalScreen):
             )
             return
         headers = profile.get("headers") or {}
+        state = "enabled" if profile.get("enabled", True) else "disabled"
         if not headers:
-            text = f"{profile['name']}\n(no headers)"
+            text = f"{profile['name']} [{state}]\n(no headers)"
         else:
             lines = [f"{key}: {value}" for key, value in headers.items()]
-            text = f"{profile['name']}\n" + "\n".join(lines)
+            text = f"{profile['name']} [{state}]\n" + "\n".join(lines)
         detail.update(text)
 
     def on_data_table_row_highlighted(self, event: DataTable.RowHighlighted):
@@ -412,6 +414,7 @@ class AttackerProfileModal(ModalScreen):
             return
         name = result["name"]
         headers = result["headers"]
+        enabled = bool(result.get("enabled", True))
         original = result.get("original_name")
         if any(
             p["name"] == name and p["name"] != original
@@ -423,16 +426,20 @@ class AttackerProfileModal(ModalScreen):
 
         if original is None:
             updated = [dict(p) for p in self._profiles]
-            updated.append({"name": name, "headers": headers})
+            updated.append({"name": name, "headers": headers, "enabled": enabled})
         else:
             updated = []
             for profile in self._profiles:
                 if profile["name"] == original:
-                    updated.append({"name": name, "headers": headers})
+                    updated.append({
+                        "name": name, "headers": headers, "enabled": enabled,
+                    })
                 else:
                     updated.append(dict(profile))
             if not any(p["name"] == name for p in updated):
-                updated.append({"name": name, "headers": headers})
+                updated.append({
+                    "name": name, "headers": headers, "enabled": enabled,
+                })
 
         try:
             self.app.source.save_profiles(updated)
@@ -445,7 +452,7 @@ class AttackerProfileModal(ModalScreen):
         self.app.notify(f"profile '{name}' disimpan")
 
     def action_new_profile(self):
-        self._open_editor({"name": "", "headers": {}}, None)
+        self._open_editor({"name": "", "headers": {}, "enabled": True}, None)
 
     def action_edit_profile(self):
         profile = self._selected()
@@ -455,6 +462,7 @@ class AttackerProfileModal(ModalScreen):
         copy = {
             "name": profile["name"],
             "headers": dict(profile.get("headers") or {}),
+            "enabled": bool(profile.get("enabled", True)),
         }
         self._open_editor(copy, profile["name"])
 
@@ -505,6 +513,7 @@ class ProfileEditorModal(ModalScreen):
         source = profile or {}
         self._name = str(source.get("name") or "")
         self._headers = dict(source.get("headers") or {})
+        self._enabled = bool(source.get("enabled", True))
         self._original_name = original_name
         self._counter = 0
 
@@ -520,6 +529,11 @@ class ProfileEditorModal(ModalScreen):
                 value=self._name,
                 placeholder="Profile name (mis. attacker_user_b)",
                 id="profile-name",
+            )
+            yield Checkbox(
+                "Enabled (dipakai autorize)",
+                value=self._enabled,
+                id="profile-enabled",
             )
             yield VerticalScroll(id="profile-rows")
             with Horizontal(id="profile-actions"):
@@ -628,9 +642,17 @@ class ProfileEditorModal(ModalScreen):
         if not headers:
             self._set_error("Minimal satu baris header dengan Key terisi")
             return
+        enabled = self._enabled
+        try:
+            enabled = bool(
+                self.query_one("#profile-enabled", Checkbox).value
+            )
+        except Exception:
+            pass
         self.dismiss({
             "name": name,
             "headers": headers,
+            "enabled": enabled,
             "original_name": self._original_name,
         })
 
@@ -1835,9 +1857,11 @@ HELP_TEXT = """\
      n  profil baru   e  edit   d  hapus (konfirmasi)   enter  detail
      esc  tutup
   Editor profil: isi Profile name + baris Key/Value (nama header persis
-  seperti di Burp, value mentah). Tab pindah field, ctrl+t atau tombol
-  "+ Tambah baris" menambah baris, Hapus menghapus baris, ctrl+s/Enter
-  simpan, esc batal. Key duplikat ditimpa (nilai terakhir menang).
+  seperti di Burp, value mentah). Checkbox Enabled mengatur apakah profil
+  ikut dijalankan autorize (disabled disimpan tapi di-skip). Tab pindah
+  field, ctrl+t atau tombol "+ Tambah baris" menambah baris, Hapus
+  menghapus baris, ctrl+s/Enter simpan, esc batal. Key duplikat ditimpa
+  (nilai terakhir menang).
 
 [bold]Seed & Scope Management[/]
   i  Input seed baru: nilai atau label=nilai (contoh: 12345, user=999).

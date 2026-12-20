@@ -1,4 +1,5 @@
 """Regression tests for TUI Shift+A autorize path wiring and notifications."""
+import asyncio
 import csv
 import json
 import os
@@ -14,6 +15,8 @@ from idwatch_core.grouping import GroupingState
 from idwatch_core.status import finding_key_of
 from idwatch_core.tui.app import IdWatchApp
 from idwatch_core.tui.data import TUIDataSource
+from idwatch_core.tui.screens import AttackerProfileModal, ProfileEditorModal
+from textual.widgets import Checkbox
 
 
 class _FakeProc:
@@ -260,6 +263,120 @@ class TestAutorizeBackground(unittest.TestCase):
             self.assertIn("/api/b/{id}", templates)
             # C is unchecked: always replay.
             self.assertIn("/api/c/{id}", templates)
+
+
+class TestProfileEnabled(unittest.TestCase):
+    def test_load_and_save_profiles_enabled_default_and_persist(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            profiles = os.path.join(tmp, "profiles.yaml")
+            with open(profiles, "w", encoding="utf-8") as fh:
+                fh.write(
+                    "profiles:\n"
+                    "  - name: legacy\n"
+                    "    headers:\n"
+                    "      Cookie: a=1\n"
+                    "  - name: disabled_profile\n"
+                    "    enabled: false\n"
+                    "    headers:\n"
+                    "      Cookie: b=2\n"
+                )
+            source = TUIDataSource(
+                "viewer", GroupingState(),
+                worklist_path=os.path.join(tmp, "report.csv"),
+                profiles_file=profiles,
+            )
+            loaded = source.load_profiles()
+            self.assertEqual(
+                [(p["name"], p["enabled"]) for p in loaded],
+                [("legacy", True), ("disabled_profile", False)],
+            )
+            loaded[0]["enabled"] = False
+            loaded[1]["enabled"] = True
+            source.save_profiles(loaded)
+            reloaded = source.load_profiles()
+            self.assertEqual(
+                [(p["name"], p["enabled"]) for p in reloaded],
+                [("legacy", False), ("disabled_profile", True)],
+            )
+
+    def test_editor_modal_toggles_enabled_checkbox(self):
+        async def run():
+            with tempfile.TemporaryDirectory() as tmp:
+                source = TUIDataSource(
+                    "viewer", GroupingState(),
+                    worklist_path=os.path.join(tmp, "report.csv"),
+                    profiles_file=os.path.join(tmp, "profiles.yaml"),
+                )
+                app = IdWatchApp(source)
+                async with app.run_test(size=(120, 40)) as pilot:
+                    results = []
+                    modal = ProfileEditorModal(
+                        {
+                            "name": "att",
+                            "headers": {"Cookie": "a=1"},
+                            "enabled": True,
+                        },
+                        "att",
+                    )
+                    app.push_screen(modal, results.append)
+                    await pilot.pause()
+                    checkbox = modal.query_one(
+                        "#profile-enabled", Checkbox
+                    )
+                    self.assertTrue(checkbox.value)
+                    checkbox.value = False
+                    modal.action_save()
+                    await pilot.pause()
+                    self.assertEqual(results[-1]["enabled"], False)
+
+        asyncio.run(run())
+
+    def test_profile_list_shows_status_and_saves_toggle(self):
+        async def run():
+            with tempfile.TemporaryDirectory() as tmp:
+                profiles = os.path.join(tmp, "profiles.yaml")
+                with open(profiles, "w", encoding="utf-8") as fh:
+                    fh.write(
+                        "profiles:\n"
+                        "  - name: a\n"
+                        "    headers:\n"
+                        "      Cookie: a=1\n"
+                        "  - name: b\n"
+                        "    enabled: false\n"
+                        "    headers:\n"
+                        "      Cookie: b=2\n"
+                    )
+                source = TUIDataSource(
+                    "viewer", GroupingState(),
+                    worklist_path=os.path.join(tmp, "report.csv"),
+                    profiles_file=profiles,
+                )
+                app = IdWatchApp(source)
+                app.notify = lambda *args, **kwargs: None
+                async with app.run_test(size=(120, 40)) as pilot:
+                    modal = AttackerProfileModal()
+                    app.push_screen(modal)
+                    await pilot.pause()
+                    table = modal.query_one("#profiles-table")
+                    statuses = [
+                        str(table.get_row_at(i)[2])
+                        for i in range(table.row_count)
+                    ]
+                    self.assertEqual(statuses, ["enabled", "disabled"])
+                    modal._apply_editor({
+                        "name": "a",
+                        "headers": {"Cookie": "a=1"},
+                        "enabled": False,
+                        "original_name": "a",
+                    })
+                    await pilot.pause()
+                    reloaded = source.load_profiles()
+                    self.assertEqual(
+                        [(p["name"], p["enabled"]) for p in reloaded],
+                        [("a", False), ("b", False)],
+                    )
+
+        asyncio.run(run())
 
 
 if __name__ == "__main__":

@@ -168,7 +168,14 @@ class TUIDataSource:
                     if not key_text:
                         continue
                     headers[key_text] = "" if value is None else str(value)
-            profiles.append({"name": name, "headers": headers})
+            enabled = item.get("enabled", True)
+            if isinstance(enabled, str):
+                enabled = enabled.strip().lower() not in ("false", "0", "no", "off")
+            else:
+                enabled = True if enabled is None else bool(enabled)
+            profiles.append({
+                "name": name, "headers": headers, "enabled": enabled,
+            })
         return profiles
 
     def save_profiles(self, profiles):
@@ -190,6 +197,7 @@ class TUIDataSource:
                 {
                     "name": p.get("name", ""),
                     "headers": dict(p.get("headers") or {}),
+                    "enabled": bool(p.get("enabled", True)),
                 }
                 for p in profiles
             ]

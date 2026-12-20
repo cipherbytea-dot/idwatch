@@ -213,8 +213,9 @@ def main(argv=None):
         return 1
     if args.profile:
         profiles = [p for p in profiles if p.get("name") == args.profile]
+    profiles = [p for p in profiles if p.get("enabled", True) is not False]
     if not profiles:
-        print("[autorize] tidak ada profile attacker yang cocok", file=sys.stderr)
+        print("[autorize] tidak ada profile attacker yang cocok/aktif", file=sys.stderr)
         return 1
 
     raw_requests = list(iter_raw_requests(bodies_dir))
