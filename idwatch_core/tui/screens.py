@@ -1863,7 +1863,10 @@ class EventsScreen(_BaseScreen):
         self.notify(f"follow: {'on' if self.follow else 'paused'}")
         self._update_chrome(self._filtered)
         if self.follow:
-            self.query_one("#events", EventLog).scroll_end(animate=False)
+            # Mark that follow was just turned on - the widget will handle snapping
+            log = self.query_one("#events", EventLog)
+            log._follow_just_toggled_on = True
+            log.scroll_end(animate=False)
 
     def action_open_filter(self):
         box = self.query_one("#filter", Input)

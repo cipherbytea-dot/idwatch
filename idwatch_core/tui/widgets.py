@@ -629,10 +629,19 @@ class EventLog(DataTable):
         if added:
             # Short highlight for freshly arrived rows, then redraw dimmer.
             self.set_timer(FRESH_WINDOW_SECONDS + 0.05, self._expire_fresh)
-            # Follow only when rows actually arrived; never yank the cursor
-            # back to the bottom on idle 500ms refresh ticks.
+            # Follow behavior: when follow was just turned on (user pressed 'f'),
+            # snap to bottom for the next event. Otherwise, only auto-scroll if
+            # the cursor was already at the bottom (user didn't manually scroll up).
             if follow and self.row_count:
-                self._prog_move(self.row_count - 1)
+                # Check if follow was just turned on by the user
+                if getattr(self, '_follow_just_toggled_on', False):
+                    # User just turned follow on - snap to bottom for this event
+                    self._prog_move(self.row_count - 1)
+                    self._follow_just_toggled_on = False
+                elif self.cursor_row >= self.row_count - 1:
+                    # User was already at bottom - stay at bottom
+                    self._prog_move(self.row_count - 1)
+                # If user scrolled up, keep cursor position - new events appear above
                 self.scroll_end(animate=False)
 
     def _expire_fresh(self):

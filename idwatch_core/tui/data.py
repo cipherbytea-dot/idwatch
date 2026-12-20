@@ -126,7 +126,74 @@ class TUIDataSource:
     def add_seed(self, raw):
         if self.seed_store is None:
             return False, "invalid", "seed store tidak tersedia"
-        return self.seed_store.add_seed(raw)
+        added, kind, detail = self.seed_store.add_seed(raw)
+        if added:
+            # After adding new seed, re-match existing events so they
+            # can potentially appear in Endpoints now that a new seed exists.
+            self._rebuild_groups_from_events()
+        return added, kind, detail
+
+
+    def _rebuild_groups_from_events(self):
+        """Re-match existing no-seed events against the updated seed store.
+
+        After a new seed is added, re-evaluate all previously-recorded events.
+        Events that now match a seed are updated to reflect the match (matched=True,
+        new template, new seeds) and added to state.groups so they appear in
+        Endpoints without needing a restart.
+        """
+        from ..matcher import match_event
+
+        rebuilt = 0
+        for event in self._events:
+            if event.get("matched"):
+                continue  # already matched; don't double-count
+
+            url = event.get("url") or ""
+            if not url:
+                continue
+            # No body stored in display event (only raw text) - match URL only
+            try:
+                result = match_event(url, None, self.seed_store)
+            except Exception:
+                continue
+            if not result.matched:
+                continue
+
+            # Update the event dict with the new match data
+            seeds_text = ";".join(sorted(result.matched_seeds))
+            tags_text = ";".join(sorted(result.tags))
+            event["matched"] = True
+            event["reason"] = ""
+            event["seed"] = seeds_text
+            event["template"] = result.template
+            event["tags"] = tags_text
+
+            # Add to state.groups so it appears in Endpoints
+            try:
+                self.state.add_event(
+                    timestamp=event.get("timestamp") or "",
+                    method=event.get("method") or "",
+                    url=url,
+                    http_status=event.get("http_status") or "",
+                    resp_len=event.get("resp_len") or "",
+                    source="",
+                    template=result.template,
+                    locations=set(result.locations) if result.locations else {"path"},
+                    matched_seeds=result.matched_seeds,
+                    body_keys=result.body_keys,
+                    query_keys=result.query_keys,
+                    body_template=result.body_template or "",
+                    example_body="",
+                    tags=result.tags,
+                )
+                rebuilt += 1
+            except Exception:
+                pass
+
+        # Refresh display so the new groups appear
+        self.sync_groups()
+        return rebuilt
 
     def scope_add(self, raw):
         if self.scope_store is None:
