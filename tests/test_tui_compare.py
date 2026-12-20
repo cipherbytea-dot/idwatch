@@ -244,6 +244,63 @@ class TestCompareCheckAndSelection(unittest.TestCase):
 
         asyncio.run(run())
 
+    def test_enter_preserves_scroll_position(self):
+        async def run():
+            with tempfile.TemporaryDirectory() as tmp:
+                worklist = os.path.join(tmp, "report.csv")
+                findings = []
+                with open(worklist, "w", newline="", encoding="utf-8") as fh:
+                    writer = csv.writer(fh)
+                    writer.writerow([
+                        "method", "template", "body_keys", "query_keys",
+                        "example_url",
+                    ])
+                    for i in range(14):
+                        template = f"/api/x/{i}"
+                        url = f"http://target.test/api/x/{i}"
+                        writer.writerow(["GET", template, "", "", url])
+                        findings.append({
+                            "method": "GET",
+                            "template": template,
+                            "profile": "p",
+                            "url": url,
+                            "baseline_http_status": 200,
+                            "attacker_http_status": 200,
+                            "baseline_resp_body": "a",
+                            "attacker_resp_body": "a",
+                        })
+                with open(
+                    os.path.join(tmp, "findings.json"), "w",
+                    encoding="utf-8",
+                ) as fh:
+                    json.dump({"meta": {}, "findings": findings}, fh)
+                source = TUIDataSource(
+                    "viewer", GroupingState(), worklist_path=worklist,
+                )
+                app = IdWatchApp(source)
+                async with app.run_test(size=(120, 40)) as pilot:
+                    await pilot.pause()
+                    await pilot.press("5")
+                    await pilot.pause()
+                    screen = app.screen
+                    table = screen.query_one("#compare-table")
+                    table.move_cursor(row=10, animate=False)
+                    await pilot.pause()
+                    before_scroll = table.scroll_y
+                    before_cursor = table.cursor_row
+                    self.assertGreater(before_scroll, 0)
+
+                    await pilot.press("enter")
+                    await pilot.pause()
+                    self.assertEqual(table.scroll_y, before_scroll)
+                    self.assertGreater(table.cursor_row, before_cursor)
+                    self.assertEqual(
+                        str(table.get_row_at(table.cursor_row)[6]),
+                        "\u2713",
+                    )
+
+        asyncio.run(run())
+
 
 if __name__ == "__main__":
     unittest.main()

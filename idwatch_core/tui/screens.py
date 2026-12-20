@@ -1267,7 +1267,13 @@ class CompareScreen(_BaseScreen):
             height=1,
         )
 
-    def refresh_from_source(self, force=False):
+    @staticmethod
+    def _restore_table_scroll(table, scroll_x, scroll_y):
+        table.scroll_to(
+            x=scroll_x, y=scroll_y, animate=False, immediate=True,
+        )
+
+    def refresh_from_source(self, force=False, preserve_scroll=False):
         self.refresh_status()
         sig = (self._source_signature(), self.filter_text)
         if not force and sig == self._sig:
@@ -1281,8 +1287,10 @@ class CompareScreen(_BaseScreen):
         self._findings = self._matching(all_findings)
         # Sort: unchecked (checked=False) first, then checked (checked=True)
         self._findings.sort(key=lambda x: (bool(x.get("checked")), x.get("method", ""), x.get("template", "")))
-        previous = self._selected_key()
         table = self.query_one("#compare-table", DataTable)
+        saved_scroll_x = table.scroll_x
+        saved_scroll_y = table.scroll_y
+        previous = self._selected_key()
         table.clear()
         self._row_items = []
         restore_row = None
@@ -1324,7 +1332,14 @@ class CompareScreen(_BaseScreen):
                      if item is not None),
                     0,
                 )
-            table.move_cursor(row=row, animate=False)
+            table.move_cursor(
+                row=row, animate=False, scroll=not preserve_scroll,
+            )
+            if preserve_scroll:
+                table.call_after_refresh(
+                    self._restore_table_scroll,
+                    table, saved_scroll_x, saved_scroll_y,
+                )
         self._show_selected()
         info = _fit(self.filter_text, 24) if self.filter_text else "all"
         self._set_title(title_text("Compare", info, len(self._findings)))
@@ -1488,7 +1503,7 @@ class CompareScreen(_BaseScreen):
         except Exception as exc:
             self.notify(f"gagal simpan check: {exc}", severity="error")
             return
-        self.refresh_from_source(force=True)
+        self.refresh_from_source(force=True, preserve_scroll=True)
         if new_value:
             self.notify("\u2713 ditandai sudah diuji ulang")
         else:
