@@ -161,6 +161,89 @@ class TestCompareCheckAndSelection(unittest.TestCase):
 
         asyncio.run(run())
 
+    def test_divider_between_unchecked_and_checked(self):
+        async def run():
+            with tempfile.TemporaryDirectory() as tmp:
+                worklist = os.path.join(tmp, "report.csv")
+                with open(worklist, "w", newline="", encoding="utf-8") as fh:
+                    writer = csv.writer(fh)
+                    writer.writerow([
+                        "method", "template", "body_keys", "query_keys",
+                        "example_url",
+                    ])
+                    writer.writerow([
+                        "GET", "/api/unchecked/{id}", "", "",
+                        "http://target.test/api/unchecked/1",
+                    ])
+                    writer.writerow([
+                        "GET", "/api/checked/{id}", "", "",
+                        "http://target.test/api/checked/2",
+                    ])
+                findings = {
+                    "meta": {},
+                    "findings": [
+                        {
+                            "method": "GET",
+                            "template": "/api/checked/{id}",
+                            "profile": "p",
+                            "url": "http://target.test/api/checked/2",
+                            "baseline_http_status": 200,
+                            "attacker_http_status": 200,
+                            "baseline_resp_body": "checked",
+                            "attacker_resp_body": "checked",
+                        },
+                        {
+                            "method": "GET",
+                            "template": "/api/unchecked/{id}",
+                            "profile": "p",
+                            "url": "http://target.test/api/unchecked/1",
+                            "baseline_http_status": 200,
+                            "attacker_http_status": 200,
+                            "baseline_resp_body": "unchecked",
+                            "attacker_resp_body": "unchecked",
+                        },
+                    ],
+                }
+                with open(
+                    os.path.join(tmp, "findings.json"), "w",
+                    encoding="utf-8",
+                ) as fh:
+                    json.dump(findings, fh)
+                source = TUIDataSource(
+                    "viewer", GroupingState(), worklist_path=worklist,
+                )
+                loaded = source.load_findings()
+                checked = next(
+                    item for item in loaded
+                    if item["template"] == "/api/checked/{id}"
+                )
+                source.set_finding_checked(checked, True)
+
+                app = IdWatchApp(source)
+                async with app.run_test(size=(120, 40)) as pilot:
+                    await pilot.pause()
+                    await pilot.press("5")
+                    await pilot.pause()
+                    screen = app.screen
+                    table = screen.query_one("#compare-table")
+                    self.assertEqual(table.row_count, 3)
+                    row0 = [str(cell) for cell in table.get_row_at(0)]
+                    row1 = [str(cell) for cell in table.get_row_at(1)]
+                    row2 = [str(cell) for cell in table.get_row_at(2)]
+                    self.assertEqual(row0[1], "GET")
+                    self.assertIn("SUDAH DI-CHECK", row1[2])
+                    self.assertEqual(row2[6], "\u2713")
+
+                    # j/k skip the divider row.
+                    await pilot.press("j")
+                    await pilot.pause()
+                    self.assertEqual(table.cursor_row, 2)
+                    await pilot.press("k")
+                    await pilot.pause()
+                    self.assertEqual(table.cursor_row, 0)
+
+        asyncio.run(run())
+
 
 if __name__ == "__main__":
     unittest.main()

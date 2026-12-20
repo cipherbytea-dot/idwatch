@@ -232,6 +232,27 @@ class TUIDataSource:
         """Sidecar for Compare-screen checked marks (findings.status.csv)."""
         return self._target_sibling("findings.status.csv")
 
+    def get_events_path(self):
+        """Events CSV beside the worklist, holding baseline response bodies."""
+        base = self.worklist_path[:-4] if self.worklist_path.endswith(".csv") else self.worklist_path
+        return base + ".events.csv"
+
+    def get_bodies_dir(self):
+        """Raw request archive beside the worklist (BASE.bodies)."""
+        base = self.worklist_path[:-4] if self.worklist_path.endswith(".csv") else self.worklist_path
+        return base + ".bodies"
+
+    def write_worklist(self):
+        """Write current Endpoints groups now so autorize sees the latest rows."""
+        base = self.worklist_path[:-4] if self.worklist_path.endswith(".csv") else self.worklist_path
+        write_grouped(
+            base,
+            self.state.sorted_groups(),
+            self.state.coverage_rows(),
+            self.status_store,
+        )
+        return self.worklist_path
+
     def _worklist_key_meta(self):
         """Map worklist row identity to (body_keys, query_keys) for old findings."""
         meta = {}
@@ -412,10 +433,7 @@ class TUIDataSource:
 
         # Write grouped report
         try:
-            from ..grouping import make_coverage_rows
-            base = self.worklist_path.replace(".csv", "")
-            coverage = make_coverage_rows(self.state.groups.values())
-            write_grouped(base, self.state.groups.values(), coverage, self.status_store)
+            self.write_worklist()
         except Exception:
             # Silently ignore write errors (don't crash TUI)
             pass

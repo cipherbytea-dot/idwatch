@@ -810,21 +810,6 @@ class EndpointsScreen(_BaseScreen):
     def action_run_autorize(self):
         self.app.run_autorize_background()
 
-    def _move_selection(self, delta):
-        if not self._findings:
-            return
-        table = self.query_one("#compare-table", DataTable)
-        current = table.cursor_row if table.cursor_row is not None else 0
-        row = max(0, min(len(self._findings) - 1, current + delta))
-        table.move_cursor(row=row, animate=False)
-        self._show_selected()
-
-    def action_cursor_down(self):
-        self._move_selection(1)
-
-    def action_cursor_up(self):
-        self._move_selection(-1)
-
     def action_open_filter(self):
         box = self.query_one("#filter", Input)
         box.add_class("visible")
@@ -1154,6 +1139,7 @@ class CompareScreen(_BaseScreen):
         self._sig = None
         self._findings = []
         self._all_findings = []
+        self._row_items = []
 
     def compose_body(self):
         yield DataTable(id="compare-table")
@@ -1250,15 +1236,36 @@ class CompareScreen(_BaseScreen):
                 out.append(item)
         return out
 
+    @staticmethod
+    def _finding_key(item):
+        return (
+            item.get("method", ""), item.get("template", ""),
+            item.get("profile", ""), item.get("url", ""),
+        )
+
+    def _row_finding(self, row):
+        if row is None or row < 0 or row >= len(self._row_items):
+            return None
+        return self._row_items[row]
+
     def _selected_key(self):
         table = self.query_one("#compare-table", DataTable)
-        if table.row_count and 0 <= table.cursor_row < len(self._findings):
-            item = self._findings[table.cursor_row]
-            return (
-                item.get("method", ""), item.get("template", ""),
-                item.get("profile", ""), item.get("url", ""),
-            )
-        return None
+        item = self._row_finding(table.cursor_row)
+        return self._finding_key(item) if item is not None else None
+
+    @staticmethod
+    def _add_divider_row(table, label):
+        table.add_row(
+            Text("", style=DIMMED),
+            Text("\u2500\u2500", style=DIMMED),
+            Text(f"\u2500\u2500 {label} \u2500\u2500", style=f"bold {ACCENT}"),
+            Text("\u2500" * 10, style=DIMMED),
+            Text("\u2500" * 4, style=DIMMED),
+            Text("\u2500" * 4, style=DIMMED),
+            Text("\u2500\u2500", style=DIMMED),
+            Text("\u2500" * 10, style=DIMMED),
+            height=1,
+        )
 
     def refresh_from_source(self, force=False):
         self.refresh_status()
@@ -1277,17 +1284,24 @@ class CompareScreen(_BaseScreen):
         previous = self._selected_key()
         table = self.query_one("#compare-table", DataTable)
         table.clear()
+        self._row_items = []
         restore_row = None
-        for index, item in enumerate(self._findings):
-            key = (
-                item.get("method", ""), item.get("template", ""),
-                item.get("profile", ""), item.get("url", ""),
-            )
-            if key == previous:
-                restore_row = index
+        row_number = 0
+        has_unchecked = any(not bool(x.get("checked")) for x in self._findings)
+        divider_added = False
+        for item in self._findings:
             checked = bool(item.get("checked"))
+            if checked and not divider_added:
+                if has_unchecked:
+                    self._add_divider_row(table, "SUDAH DI-CHECK")
+                    self._row_items.append(None)
+                divider_added = True
+            row_number += 1
+            key = self._finding_key(item)
+            if key == previous:
+                restore_row = len(self._row_items)
             table.add_row(
-                str(index + 1),
+                str(row_number),
                 Text(str(item.get("method", "") or ""), style=f"bold {ACCENT}"),
                 Text(_fit(str(item.get("template", "") or ""), 52), style=TEXT),
                 Text(_fit(str(item.get("profile", "") or ""), 18), style=SEED_MATCH),
@@ -1300,9 +1314,17 @@ class CompareScreen(_BaseScreen):
                 Text(_compare_label(item), style=TEXT),
                 height=1,
             )
-        if self._findings:
-            row = restore_row if restore_row is not None else 0
-            table.move_cursor(row=min(row, len(self._findings) - 1), animate=False)
+            self._row_items.append(item)
+        if self._row_items:
+            if restore_row is not None:
+                row = restore_row
+            else:
+                row = next(
+                    (i for i, item in enumerate(self._row_items)
+                     if item is not None),
+                    0,
+                )
+            table.move_cursor(row=row, animate=False)
         self._show_selected()
         info = _fit(self.filter_text, 24) if self.filter_text else "all"
         self._set_title(title_text("Compare", info, len(self._findings)))
@@ -1312,13 +1334,37 @@ class CompareScreen(_BaseScreen):
         )
 
     def _selected_finding(self):
-        if not self._findings:
-            return None
         table = self.query_one("#compare-table", DataTable)
-        row = table.cursor_row
-        if row is None or row < 0 or row >= len(self._findings):
-            return None
-        return self._findings[row]
+        return self._row_finding(table.cursor_row)
+
+    def _move_selection(self, delta):
+        if not self._row_items:
+            return
+        table = self.query_one("#compare-table", DataTable)
+        current = table.cursor_row if table.cursor_row is not None else 0
+        current = max(0, min(len(self._row_items) - 1, current))
+        if delta == 0:
+            return
+        step = 1 if delta > 0 else -1
+        remaining = abs(delta)
+        row = current
+        while remaining > 0:
+            candidate = row + step
+            if candidate < 0 or candidate >= len(self._row_items):
+                break
+            row = candidate
+            if self._row_items[row] is not None:
+                remaining -= 1
+        if self._row_items[row] is None:
+            return
+        table.move_cursor(row=row, animate=False)
+        self._show_selected()
+
+    def action_cursor_down(self):
+        self._move_selection(1)
+
+    def action_cursor_up(self):
+        self._move_selection(-1)
 
     def _pane_parts(self, item, side):
         if side == "baseline":
@@ -1402,6 +1448,11 @@ class CompareScreen(_BaseScreen):
         return _join_text_lines(parts)
 
     def _show_selected(self):
+        table = self.query_one("#compare-table", DataTable)
+        row = table.cursor_row
+        if (row is not None and 0 <= row < len(self._row_items)
+                and self._row_items[row] is None):
+            return
         item = self._selected_finding()
         left = self.query_one("#compare-baseline", Static)
         right = self.query_one("#compare-attacker", Static)

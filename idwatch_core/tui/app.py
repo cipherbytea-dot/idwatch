@@ -1,5 +1,6 @@
 """Main Textual application for idwatch."""
 import csv
+import json
 import os
 import subprocess
 import sys
@@ -16,6 +17,7 @@ from .screens import (
     EventsScreen, HelpScreen, InputModal, ScopeOverlay, SitemapScreen,
 )
 from .themes import IDWATCH_THEME
+from ..status import finding_key_of
 
 
 def _project_root():
@@ -505,14 +507,31 @@ class IdWatchApp(App):
         get_worklist = getattr(self.source, "get_worklist_path", None)
         get_profiles = getattr(self.source, "get_profiles_path", None)
         get_findings = getattr(self.source, "get_findings_path", None)
+        get_json = getattr(self.source, "get_findings_json_path", None)
         get_base = getattr(self.source, "get_findings_base", None)
         get_log = getattr(self.source, "get_autorize_log_path", None)
         get_status = getattr(self.source, "get_findings_status_path", None)
-        if not all((get_worklist, get_profiles, get_findings, get_base, get_log, get_status)):
+        get_bodies = getattr(self.source, "get_bodies_dir", None)
+        get_events = getattr(self.source, "get_events_path", None)
+        if not all((get_worklist, get_profiles, get_findings, get_json, get_base,
+                    get_log, get_status, get_bodies, get_events)):
             self.notify("path autorize tidak tersedia", severity="error")
             return
+        # Live Endpoints state may be newer than the last on-disk worklist.
+        # Flush it first so Shift+A covers every endpoint currently shown.
+        if getattr(self.source, "mode", "") == "live":
+            write_worklist = getattr(self.source, "write_worklist", None)
+            if callable(write_worklist):
+                try:
+                    write_worklist()
+                except Exception as exc:
+                    self.notify(f"gagal tulis worklist: {exc}", severity="error")
+                    return
         worklist = str(get_worklist())
         profiles = str(get_profiles())
+        bodies_dir = str(get_bodies())
+        events_path = str(get_events())
+        findings_json = str(get_json())
         if not os.path.exists(worklist):
             self.notify(
                 f"worklist belum ada: {worklist} (jalankan export dulu)",
@@ -533,6 +552,23 @@ class IdWatchApp(App):
         # Load checked keys from sidecar
         checked_keys = _load_checked_keys(status_path)
 
+        # Keep the full checked findings for Compare; they are skipped during
+        # replay but must survive autorize rewriting findings.json.
+        preserved = {}
+        if checked_keys:
+            try:
+                old_findings = self.source.load_findings()
+            except Exception:
+                old_findings = []
+            for item in old_findings:
+                if not isinstance(item, dict):
+                    continue
+                key = finding_key_of(item)
+                if key in checked_keys:
+                    copy = dict(item)
+                    copy.pop("checked", None)
+                    preserved[key] = copy
+
         # Filter worklist: only unchecked rows
         filtered_rows = []
         try:
@@ -541,7 +577,10 @@ class IdWatchApp(App):
                 fieldnames = reader.fieldnames
                 for row in reader:
                     gk = _worklist_group_key(row)
-                    if gk not in checked_keys:
+                    # Skip checked rows only when their finding data was
+                    # preserved. Missing checked data (e.g. lost by older
+                    # versions) is replayed once to restore its Compare row.
+                    if gk not in checked_keys or gk not in preserved:
                         filtered_rows.append(row)
         except Exception as exc:
             self.notify(f"gagal baca worklist: {exc}", severity="error")
@@ -571,6 +610,8 @@ class IdWatchApp(App):
                 sys.executable, "-m", "autorize.autorize",
                 "--worklist", temp_worklist,
                 "--profiles", profiles,
+                "--bodies-dir", bodies_dir,
+                "--events", events_path,
                 "--out", findings_base,
             ]
             env = dict(os.environ)
@@ -600,7 +641,8 @@ class IdWatchApp(App):
             try:
                 self.call_from_thread(
                     self._on_autorize_done,
-                    proc, returncode, findings_path, log_path,
+                    proc, returncode, findings_path, findings_json, log_path,
+                    preserved,
                 )
             except Exception:
                 pass
@@ -614,11 +656,81 @@ class IdWatchApp(App):
             target=wait_worker, name="autorize-wait", daemon=True,
         ).start()
 
-    def _on_autorize_done(self, proc, returncode, findings_path, log_path):
+    def _on_autorize_done(self, proc, returncode, findings_path, findings_json,
+                          log_path, preserved=None):
         if self._autorize_proc is proc:
             self._autorize_proc = None
         if returncode == 0 and os.path.exists(findings_path):
-            self.notify(f"Findings ready: {findings_path}")
+            added = 0
+            if preserved:
+                try:
+                    payload = {}
+                    if os.path.exists(findings_json):
+                        with open(findings_json, "r", encoding="utf-8") as fh:
+                            payload = json.load(fh)
+                    if not isinstance(payload, dict):
+                        payload = {}
+                    try:
+                        new_items = self.source.load_findings()
+                    except Exception:
+                        raw_items = payload.get("findings")
+                        new_items = raw_items if isinstance(raw_items, list) else []
+                    existing = set()
+                    merged = []
+                    for item in new_items:
+                        if not isinstance(item, dict):
+                            continue
+                        copy = dict(item)
+                        copy.pop("checked", None)
+                        merged.append(copy)
+                        existing.add(finding_key_of(copy))
+                    for key, item in preserved.items():
+                        if key in existing:
+                            continue
+                        copy = dict(item)
+                        copy.pop("checked", None)
+                        merged.append(copy)
+                        existing.add(key)
+                        added += 1
+                    if added:
+                        payload["findings"] = merged
+                        meta = payload.get("meta")
+                        if not isinstance(meta, dict):
+                            meta = {}
+                        meta["preserved_checked"] = added
+                        payload["meta"] = meta
+                        tmp = findings_json + ".tmp"
+                        with open(tmp, "w", encoding="utf-8") as fh:
+                            json.dump(
+                                payload, fh, indent=2, ensure_ascii=False,
+                            )
+                        os.replace(tmp, findings_json)
+                except Exception:
+                    added = 0
+            count = None
+            try:
+                with open(findings_json, "r", encoding="utf-8") as fh:
+                    payload = json.load(fh)
+                items = payload.get("findings") if isinstance(payload, dict) else None
+                if isinstance(items, list):
+                    count = len(items)
+            except Exception:
+                count = None
+            if count == 0:
+                self.notify(
+                    f"Autorize selesai: 0 findings; cek {log_path}",
+                    severity="warning",
+                )
+            elif count is not None:
+                if added:
+                    self.notify(
+                        f"Findings ready: {count} findings "
+                        f"({added} sudah di-check)"
+                    )
+                else:
+                    self.notify(f"Findings ready: {count} findings (tab 5)")
+            else:
+                self.notify(f"Findings ready: {findings_path}")
         else:
             self.notify(
                 f"Autorize gagal (exit {returncode}); lihat {log_path}",
