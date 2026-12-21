@@ -1659,7 +1659,10 @@ class EventsScreen(_BaseScreen):
             Text("RESPONSE (live)", style=f"bold {ACCENT}")
         )
         self.refresh_from_source(force=True)
-        self.query_one("#events", EventLog).focus()
+        log = self.query_one("#events", EventLog)
+        if self.follow:
+            log.snap_to_bottom()
+        log.focus()
 
     def _update_chrome(self, events):
         flt = _fit(self.filter_text, 24) if self.filter_text else "all"
@@ -1846,11 +1849,7 @@ class EventsScreen(_BaseScreen):
     def on_data_table_row_highlighted(self, event: DataTable.RowHighlighted):
         if event.data_table.id != "events":
             return
-        log = self.query_one("#events", EventLog)
-        programmatic = log.consume_programmatic_highlight()
-        if not programmatic and self.follow:
-            self.follow = False
-            self._update_chrome(self._filtered)
+        # Follow is position-based in EventLog; a highlight never pauses it.
         self._refresh_detail()
 
     def on_data_table_row_selected(self, event: DataTable.RowSelected):
@@ -1863,10 +1862,7 @@ class EventsScreen(_BaseScreen):
         self.notify(f"follow: {'on' if self.follow else 'paused'}")
         self._update_chrome(self._filtered)
         if self.follow:
-            # Mark that follow was just turned on - the widget will handle snapping
-            log = self.query_one("#events", EventLog)
-            log._follow_just_toggled_on = True
-            log.scroll_end(animate=False)
+            self.query_one("#events", EventLog).snap_to_bottom()
 
     def action_open_filter(self):
         box = self.query_one("#filter", Input)
@@ -1927,7 +1923,9 @@ HELP_TEXT = """\
 [bold]Seed & Scope Management[/]
   i  Input seed baru: nilai atau label=nilai (contoh: 12345, user=999).
      Seed ditambah ke memori dan di-append ke ids-file (default ids.txt).
-     Berlaku mulai traffic berikutnya; tidak scan ulang traffic lama.
+     Event lama yang sebelumnya no-seed langsung di-rematch (path, query,
+     body JSON) dan hasilnya ditulis ke events.csv; traffic out-of-scope
+     tetap tidak disentuh.
   o  Overlay scope aktif (sumber cli/file).
      a: tambah scope (domain atau URL prefix), e: edit scope terpilih,
      d: hapus scope terpilih.
@@ -1980,13 +1978,13 @@ HELP_TEXT = """\
   c  Copy all endpoints for seed
 
 [bold]Events[/]
-  f  Toggle follow         \u2191/\u2193  Scroll (when paused)
+  f  Toggle follow (on = ikut event baru saat kursor & viewport di bawah)
+  ↑/↓  Scroll; geser ke atas berhenti mengikuti, kembali ke bawah ikut lagi
   /  Filter                c  Copy selected event
   enter  Tampilkan / sembunyikan panel alasan + Request / Response
   Panel detail: alasan di atas; Request (kiri) dan Response (kanan)
   berisi data live mentah (tidak dimodifikasi), bisa di-scroll.
   \u2190 / \u2192  Fokus ke pane Request / Response; \u2191/\u2193/PageUp/PageDown scroll.
-  Klik / panah mem-pause follow; tekan f untuk lanjut ikut.
   ctrl+d  Clear history TUI (konfirmasi; CSV tidak dihapus)
 
 [bold]Sitemap[/]

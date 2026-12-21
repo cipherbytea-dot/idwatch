@@ -142,6 +142,47 @@ def build_raw_request(event):
     return "\n".join(lines)
 
 
+def split_raw_request(raw_text):
+    """Split a raw HTTP request into (content_type, body).
+
+    The blank line after the headers is the separator. Both CRLF (IdMirror)
+    and LF (fallback reconstruction) are accepted. Returns ("", None) when the
+    text is missing or has no body.
+    """
+    if not isinstance(raw_text, str) or not raw_text:
+        return "", None
+    parts = re.split(r"\r?\n\r?\n", raw_text, maxsplit=1)
+    head = parts[0]
+    body = parts[1] if len(parts) > 1 and parts[1] else None
+    content_type = ""
+    for line in re.split(r"\r?\n", head):
+        if line.lower().startswith("content-type:"):
+            content_type = line.split(":", 1)[1].strip()
+            break
+    return content_type, body
+
+
+def split_raw_request_body(raw_text):
+    """Body of a raw HTTP request, or None when absent."""
+    return split_raw_request(raw_text)[1]
+
+
+def split_raw_response(text):
+    """Split mirrored response text into (content_type, body)."""
+    if not isinstance(text, str) or not text:
+        return "", ""
+    parts = re.split(r"\r?\n\r?\n", text, maxsplit=1)
+    head = parts[0]
+    body = parts[1] if len(parts) > 1 else ""
+    content_type = ""
+    for line in re.split(r"\r?\n", head):
+        if line.lower().startswith("content-type:"):
+            content_type = line.split(":", 1)[1].strip()
+            break
+    return content_type, body
+
+
+
 class RequestWriter:
     """Append full HTTP requests per scope under BASE.bodies/<scope>.txt.
 

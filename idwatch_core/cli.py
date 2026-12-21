@@ -350,6 +350,26 @@ def _run_server(argv):
     status_store = StatusStore(args.out + ".status.csv")
     stats = {"received": 0, "matched": 0}
 
+    def _persist_retro(event, row):
+        """Persist a retroactively matched event (ingest lock already held).
+
+        Only rows that now pass scope + seed are written, so drop-before-store
+        still holds. Archive bodies keep autorize baselines intact.
+        """
+        writer.append(row)
+        scope_raw = scope_store.match_scope(event.get("url") or "")
+        raw_request = event.get("req_text") or ""
+        if scope_raw is None or not raw_request:
+            return
+        try:
+            request_writer.write(scope_raw, {
+                "raw_request": raw_request,
+                "resp_body": row.get("resp_body") or "",
+                "resp_content_type": row.get("resp_content_type") or "",
+            })
+        except OSError:
+            pass
+
     # TUI bridge (in-memory only, never persisted). Created even before the
     # textual import so the ingest callback can stay identical in both modes.
     tui_source = None
@@ -361,6 +381,8 @@ def _run_server(argv):
             worklist_path=args.out + ".csv",
             status_store=status_store,
             maxlen=maxlen,
+            lock=lock,
+            retro_persist=_persist_retro,
         )
 
     def process(event):
@@ -393,6 +415,7 @@ def _run_server(argv):
                     "template": template or path_only, "url": url,
                     "http_status": status, "seed": seed, "tags": tags,
                     "matched": matched, "reason": reason,
+                    "source": source,
                     "resp_len": _as_int_or_blank(event.get("resp_len")),
                     "req_text": build_raw_request(event),
                     "resp_text": _raw_response_text(event),

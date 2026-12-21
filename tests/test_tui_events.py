@@ -39,13 +39,14 @@ def _event(row, matched=True, reason="", seed="1042", resp_len=900):
 
 
 class TestEventsScreen(unittest.TestCase):
-    def _source(self, tmp):
+    def _source(self, tmp, max_events=2000):
         state = GroupingState()
         return TUIDataSource(
             "live", state,
             scopes=["https://target.test/api"],
             seed_store=SeedStore(os.path.join(tmp, "ids.txt"), ["1042"]),
             worklist_path=os.path.join(tmp, "report.csv"),
+            max_events=max_events,
         )
 
     def test_cursor_not_yanked_to_bottom(self):
@@ -62,11 +63,13 @@ class TestEventsScreen(unittest.TestCase):
                     screen = app.screen
                     log = screen.query_one("#events", EventLog)
                     self.assertEqual(log.row_count, 5)
+                    # Follow is on at mount; no stray highlight may pause it.
+                    self.assertTrue(screen.follow)
 
-                    # Simulate user click / arrow moving the cursor.
+                    # Simulate user click / arrow moving the cursor. Follow is
+                    # position-based, so the explicit flag stays on.
                     log.move_cursor(row=1)
                     await pilot.pause()
-                    self.assertFalse(screen.follow)
 
                     # Idle refresh ticks must not move the cursor.
                     for _ in range(3):
@@ -74,19 +77,134 @@ class TestEventsScreen(unittest.TestCase):
                         await pilot.pause()
                     self.assertEqual(log.cursor_row, 1)
 
-                    # New event while paused must not move the cursor either.
+                    # New event while the cursor sits above the last row must
+                    # not move the cursor (position-based pause).
                     source.record_event(_event(9))
                     screen.refresh_from_source()
                     await pilot.pause()
                     self.assertEqual(log.cursor_row, 1)
 
-                    # Re-enable follow; next new event snaps to bottom.
+                    # Explicit toggle pauses, then resuming snaps to bottom.
+                    await pilot.press("f")
+                    await pilot.pause()
+                    self.assertFalse(screen.follow)
                     await pilot.press("f")
                     await pilot.pause()
                     self.assertTrue(screen.follow)
+                    self.assertEqual(log.cursor_row, log.row_count - 1)
                     source.record_event(_event(10))
                     screen.refresh_from_source()
                     await pilot.pause()
+                    self.assertEqual(log.cursor_row, log.row_count - 1)
+
+        asyncio.run(run())
+
+    def test_follow_on_at_mount(self):
+        async def run():
+            with tempfile.TemporaryDirectory() as tmp:
+                source = self._source(tmp)
+                for i in range(5):
+                    source.record_event(_event(i))
+                app = IdWatchApp(source)
+                async with app.run_test(size=(120, 40)) as pilot:
+                    await pilot.pause()
+                    app.action_show_events()
+                    await pilot.pause()
+                    self.assertTrue(app.screen.follow)
+
+        asyncio.run(run())
+
+    def test_wheel_up_not_yanked_by_new_event(self):
+        async def run():
+            with tempfile.TemporaryDirectory() as tmp:
+                source = self._source(tmp)
+                for i in range(80):
+                    source.record_event(_event(i))
+                app = IdWatchApp(source)
+                async with app.run_test(size=(120, 40)) as pilot:
+                    await pilot.pause()
+                    app.action_show_events()
+                    await pilot.pause(0.2)
+                    screen = app.screen
+                    log = screen.query_one("#events", EventLog)
+                    log.snap_to_bottom()
+                    await pilot.pause()
+                    self.assertGreater(log.max_scroll_y, 0)
+                    self.assertTrue(log.is_vertical_scroll_end)
+
+                    # Wheel up: cursor stays on the last row, viewport moves.
+                    log.scroll_to(y=0, animate=False)
+                    await pilot.pause()
+                    self.assertEqual(log.scroll_y, 0)
+
+                    source.record_event(_event(80))
+                    screen.refresh_from_source()
+                    await pilot.pause()
+                    # Follow must not yank the viewport back down.
+                    self.assertEqual(log.scroll_y, 0)
+
+        asyncio.run(run())
+
+    def test_scroll_survives_fresh_expiry_and_rebuild(self):
+        async def run():
+            with tempfile.TemporaryDirectory() as tmp:
+                source = self._source(tmp)
+                for i in range(80):
+                    source.record_event(_event(i))
+                app = IdWatchApp(source)
+                async with app.run_test(size=(120, 40)) as pilot:
+                    await pilot.pause()
+                    app.action_show_events()
+                    await pilot.pause(0.2)
+                    screen = app.screen
+                    log = screen.query_one("#events", EventLog)
+                    log.snap_to_bottom()
+                    await pilot.pause()
+                    baseline = log.scroll_y
+                    self.assertGreater(baseline, 0)
+
+                    # Fresh-row expiry redraws every row; the viewport must
+                    # stay where the user is, not jump back to the top.
+                    source.record_event(_event(80))
+                    screen.refresh_from_source()
+                    await pilot.pause()
+                    for key in list(log._fresh_until):
+                        log._fresh_until[key] = 0.0
+                    log._expire_fresh()
+                    await pilot.pause()
+                    self.assertGreaterEqual(log.scroll_y, baseline)
+
+                    # A forced rebuild (filter/seed/resize path) keeps it too.
+                    before = log.scroll_y
+                    screen.refresh_from_source(force=True)
+                    await pilot.pause()
+                    self.assertGreater(log.scroll_y, 0)
+                    self.assertGreaterEqual(log.scroll_y, before - 1)
+
+        asyncio.run(run())
+
+    def test_evicted_deque_tail_refreshes(self):
+        async def run():
+            with tempfile.TemporaryDirectory() as tmp:
+                source = self._source(tmp, max_events=5)
+                for i in range(5):
+                    source.record_event(_event(i))
+                app = IdWatchApp(source)
+                async with app.run_test(size=(120, 40)) as pilot:
+                    await pilot.pause()
+                    app.action_show_events()
+                    await pilot.pause()
+                    screen = app.screen
+                    log = screen.query_one("#events", EventLog)
+                    self.assertEqual(log.row_count, 5)
+
+                    # Deque is full: the new event evicts the oldest row and
+                    # the screen must still show the fresh tail.
+                    source.record_event(_event(5))
+                    screen.refresh_from_source()
+                    await pilot.pause()
+                    self.assertEqual(log.row_count, 5)
+                    self.assertEqual(log.events[-1]["template"], "/api/items/5")
                     self.assertEqual(log.cursor_row, log.row_count - 1)
 
         asyncio.run(run())

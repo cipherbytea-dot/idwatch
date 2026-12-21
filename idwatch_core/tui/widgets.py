@@ -527,26 +527,33 @@ class EventLog(DataTable):
         self._rendered = 0
         self._fresh_until = {}
         self._last_width = 0
-        # Number of upcoming RowHighlighted messages caused by our own
-        # programmatic cursor moves (follow snap / cursor restore).
-        self._prog_highlights = 0
 
     def on_mount(self):
         self.add_columns("Time", "Method", "Path", "Seed", "HTTP", "Result")
 
-    def _prog_move(self, row):
-        """Move cursor programmatically without counting as user input."""
-        if (self.cursor_type == "row" and 0 <= row < self.row_count
-                and row != self.cursor_row):
-            self._prog_highlights += 1
-        self.move_cursor(row=row, animate=False)
+    def _move_cursor(self, row):
+        """Move the cursor programmatically within bounds (no-op if unchanged)."""
+        if self.row_count == 0:
+            return
+        row = max(0, min(int(row), self.row_count - 1))
+        if row != self.cursor_row:
+            self.move_cursor(row=row, animate=False)
 
-    def consume_programmatic_highlight(self):
-        """True when the latest RowHighlighted came from our own move."""
-        if self._prog_highlights > 0:
-            self._prog_highlights -= 1
-            return True
-        return False
+    def _at_bottom(self):
+        """True when the cursor is on the last row and the view is scrolled down.
+
+        Follow is position-based: no message bookkeeping is involved, so a
+        stray RowHighlighted from add_row/clear cannot pause or resume it.
+        """
+        if not self.row_count:
+            return False
+        return self.cursor_row >= self.row_count - 1 and self.is_vertical_scroll_end
+
+    def snap_to_bottom(self):
+        """Jump cursor and viewport to the newest row (explicit follow toggle)."""
+        if self.row_count:
+            self._move_cursor(self.row_count - 1)
+            self.scroll_end(animate=False)
 
     def on_resize(self, event):
         width = self.size.width
@@ -601,23 +608,58 @@ class EventLog(DataTable):
             Text(_fit(tag, 12), style=tag_style),
         )
 
-    def rebuild(self, events):
-        cursor = self.cursor_row if self.row_count else 0
+    def _rebuild_rows(self, events, fresh=None, keep_cursor=None):
+        """Redraw every row, preserving cursor and user viewport.
+
+        DataTable.clear() resets scroll to the top. Restore the previous
+        scroll offset afterwards so fresh-expiry redraws and forced rebuilds
+        do not make the Events screen jump.
+        """
+        scroll = self.scroll_y
         self.clear()
-        self._fresh_until = {}
         self.events = list(events)
-        for event in self.events:
-            self.add_row(*self._row_cells(event), height=1)
+        self._fresh_until = dict(fresh or {})
+        for i, event in enumerate(self.events):
+            self.add_row(
+                *self._row_cells(event, fresh=i in self._fresh_until), height=1,
+            )
         self._rendered = len(self.events)
         self._last_width = self.size.width or 0
         if self.events:
-            self._prog_move(min(cursor, len(self.events) - 1))
+            target = keep_cursor if keep_cursor is not None else self.cursor_row
+            self._move_cursor(min(target, len(self.events) - 1))
+        # Cursor restoration may scroll; the user's viewport position wins.
+        try:
+            self.scroll_to(y=min(scroll, self.max_scroll_y), animate=False)
+        except Exception:
+            pass
+
+    def rebuild(self, events):
+        cursor = self.cursor_row if self.row_count else 0
+        self._rebuild_rows(events, keep_cursor=cursor)
 
     def append_new(self, events, follow=True):
-        self.events = list(events)
-        if len(self.events) < self._rendered:
-            self.rebuild(self.events)
+        events = list(events)
+        if len(events) < self._rendered:
+            self.rebuild(events)
             return
+        # Deque eviction: same length but a different tail object means the
+        # oldest rows fell off. A plain append would leave stale rows on screen.
+        if (events and self.events and len(events) == self._rendered
+                and events[-1] is not self.events[-1]):
+            at_bottom = self._at_bottom()
+            self._rebuild_rows(
+                events, keep_cursor=self.cursor_row if self.row_count else 0,
+            )
+            if follow and at_bottom:
+                self.snap_to_bottom()
+            return
+
+        # Measure position BEFORE adding rows: only follow when the user is
+        # already parked at the bottom. Wheel-up / cursor above the last row
+        # must not be yanked down by incoming events.
+        at_bottom = self._at_bottom()
+        self.events = events
         added = False
         now = time.monotonic()
         for event in self.events[self._rendered:]:
@@ -629,20 +671,8 @@ class EventLog(DataTable):
         if added:
             # Short highlight for freshly arrived rows, then redraw dimmer.
             self.set_timer(FRESH_WINDOW_SECONDS + 0.05, self._expire_fresh)
-            # Follow behavior: when follow was just turned on (user pressed 'f'),
-            # snap to bottom for the next event. Otherwise, only auto-scroll if
-            # the cursor was already at the bottom (user didn't manually scroll up).
-            if follow and self.row_count:
-                # Check if follow was just turned on by the user
-                if getattr(self, '_follow_just_toggled_on', False):
-                    # User just turned follow on - snap to bottom for this event
-                    self._prog_move(self.row_count - 1)
-                    self._follow_just_toggled_on = False
-                elif self.cursor_row >= self.row_count - 1:
-                    # User was already at bottom - stay at bottom
-                    self._prog_move(self.row_count - 1)
-                # If user scrolled up, keep cursor position - new events appear above
-                self.scroll_end(animate=False)
+            if follow and at_bottom:
+                self.snap_to_bottom()
 
     def _expire_fresh(self):
         if not self._fresh_until:
@@ -651,10 +681,6 @@ class EventLog(DataTable):
         remaining = {i: t for i, t in self._fresh_until.items() if t > now}
         if len(remaining) == len(self._fresh_until):
             return
-        self._fresh_until = remaining
         cursor = self.cursor_row if self.row_count else 0
-        self.clear()
-        for i, event in enumerate(self.events):
-            self.add_row(*self._row_cells(event, fresh=i in self._fresh_until), height=1)
-        if self.events:
-            self._prog_move(min(cursor, len(self.events) - 1))
+        self._rebuild_rows(self.events, fresh=remaining, keep_cursor=cursor)
+

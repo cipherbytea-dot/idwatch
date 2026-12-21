@@ -11,13 +11,15 @@ import hashlib
 import json
 import os
 from collections import deque
+from contextlib import nullcontext
 
 from ..grouping import normalize_template
 from ..maxlen import MaxLenConfig
-from ..report import write_grouped
+from ..report import split_raw_request, split_raw_response, write_grouped
 from ..status import (
     FindingsStatusStore, finding_key_of, group_key_of, key_string, keys_of,
 )
+from ..utils import truncate
 
 LIVE = "live"
 VIEWER = "viewer"
@@ -27,7 +29,7 @@ class TUIDataSource:
     def __init__(self, mode, state, seed_store=None, scopes=None, max_events=2000,
                  status_store=None, scope_store=None, ids_file="ids.txt",
                  profiles_file="profiles.yaml", worklist_path="report.csv",
-                 maxlen=None):
+                 maxlen=None, lock=None, retro_persist=None):
         self.mode = mode
         self.state = state
         self.seed_store = seed_store
@@ -37,6 +39,13 @@ class TUIDataSource:
         self.profiles_file = profiles_file
         self.worklist_path = os.path.abspath(worklist_path or "report.csv")
         self.status_store = status_store
+        # Ingest lock shared with cli.process() so retro-match rebuilds cannot
+        # race group mutations. Lock order stays CLI -> seed (same as ingest).
+        self._lock = lock
+        # Optional persistence hook for retroactively matched events. Called
+        # with the ingest lock held: (display_event, events_csv_row).
+        self._retro_persist = retro_persist
+
         # Live mode shares the object created by cli._run_server so TUI edits
         # take effect on the next event; viewer mode loads BASE.maxlen itself.
         self.maxlen = (
@@ -137,63 +146,118 @@ class TUIDataSource:
     def _rebuild_groups_from_events(self):
         """Re-match existing no-seed events against the updated seed store.
 
-        After a new seed is added, re-evaluate all previously-recorded events.
-        Events that now match a seed are updated to reflect the match (matched=True,
-        new template, new seeds) and added to state.groups so they appear in
-        Endpoints without needing a restart.
+        Only events that were dropped for ``no-seed`` are re-evaluated:
+        out-of-scope / filtered / source / small-response rows stay dropped
+        (drop-before-store). The request body is recovered from the mirrored
+        raw request so body-only seeds match, with the same ``max_body`` guard
+        as live ingest. Retro-matched rows are persisted through the injected
+        hook so events.csv / BASE.bodies stay consistent after a restart.
         """
         from ..matcher import match_event
 
+        if self.seed_store is None:
+            return 0
+
         rebuilt = 0
-        for event in self._events:
-            if event.get("matched"):
-                continue  # already matched; don't double-count
+        context = self._lock if self._lock is not None else nullcontext()
+        with context:
+            for event in self._events:
+                if event.get("matched"):
+                    continue  # already matched; don't double-count
+                # Drop-before-store: only no-seed rows are eligible.
+                if event.get("reason") != "no-seed":
+                    continue
 
-            url = event.get("url") or ""
-            if not url:
-                continue
-            # No body stored in display event (only raw text) - match URL only
-            try:
-                result = match_event(url, None, self.seed_store)
-            except Exception:
-                continue
-            if not result.matched:
-                continue
+                url = event.get("url") or ""
+                if not url:
+                    continue
 
-            # Update the event dict with the new match data
-            seeds_text = ";".join(sorted(result.matched_seeds))
-            tags_text = ";".join(sorted(result.tags))
-            event["matched"] = True
-            event["reason"] = ""
-            event["seed"] = seeds_text
-            event["template"] = result.template
-            event["tags"] = tags_text
+                content_type, body = split_raw_request(event.get("req_text"))
+                if isinstance(body, str) and self.maxlen.max_body > 0:
+                    if len(body.encode("utf-8", "ignore")) > self.maxlen.max_body:
+                        body = None
+                try:
+                    result = match_event(url, body, self.seed_store)
+                except Exception:
+                    continue
+                if not result.matched:
+                    continue
 
-            # Add to state.groups so it appears in Endpoints
-            try:
-                self.state.add_event(
-                    timestamp=event.get("timestamp") or "",
-                    method=event.get("method") or "",
-                    url=url,
-                    http_status=event.get("http_status") or "",
-                    resp_len=event.get("resp_len") or "",
-                    source="",
-                    template=result.template,
-                    locations=set(result.locations) if result.locations else {"path"},
-                    matched_seeds=result.matched_seeds,
-                    body_keys=result.body_keys,
-                    query_keys=result.query_keys,
-                    body_template=result.body_template or "",
-                    example_body="",
-                    tags=result.tags,
+                timestamp = event.get("timestamp") or ""
+                method = event.get("method") or ""
+                http_status = event.get("http_status") or ""
+                resp_len = event.get("resp_len") or ""
+                source = event.get("source") or "other"
+                resp_content_type, resp_body = split_raw_response(
+                    event.get("resp_text")
                 )
-                rebuilt += 1
-            except Exception:
-                pass
+                seeds_text = ";".join(sorted(result.matched_seeds))
+                tags_text = ";".join(sorted(result.tags))
+                locs_text = ";".join(sorted(result.locations))
+                keys_text = ";".join(result.body_keys)
+                qkeys_text = ";".join(result.query_keys)
+                example_body = body if body is not None else ""
 
-        # Refresh display so the new groups appear
+                try:
+                    group = self.state.add_event(
+                        timestamp=timestamp,
+                        method=method,
+                        url=url,
+                        http_status=http_status,
+                        resp_len=resp_len,
+                        source=source,
+                        template=result.template,
+                        locations=result.locations,
+                        matched_seeds=result.matched_seeds,
+                        body_keys=result.body_keys,
+                        query_keys=result.query_keys,
+                        body_template=result.body_template,
+                        example_body=example_body,
+                        tags=result.tags,
+                    )
+                except Exception:
+                    continue
+
+                # Keep the display row in sync with the new match.
+                event["matched"] = True
+                event["reason"] = ""
+                event["seed"] = seeds_text
+                event["template"] = result.template
+                event["tags"] = tags_text
+                self.touch_group(group)
+
+                if self._retro_persist is not None:
+                    row = {
+                        "timestamp": timestamp,
+                        "method": method,
+                        "url": url,
+                        "http_status": http_status,
+                        "resp_len": resp_len,
+                        "source": source,
+                        "content_type": content_type,
+                        "resp_content_type": resp_content_type,
+                        "resp_body": resp_body,
+                        "id_location": result.id_location,
+                        "locations": locs_text,
+                        "template": result.template,
+                        "matched_seed": seeds_text,
+                        "body_keys": keys_text,
+                        "query_keys": qkeys_text,
+                        "body_template": truncate(result.body_template),
+                        "example_body": truncate(example_body),
+                        "tags": tags_text,
+                    }
+                    try:
+                        self._retro_persist(event, row)
+                    except Exception:
+                        # Persistence failure must not break the TUI; the
+                        # in-memory match still shows until the next export.
+                        pass
+                rebuilt += 1
+
         self.sync_groups()
         return rebuilt
+
 
     def scope_add(self, raw):
         if self.scope_store is None:
