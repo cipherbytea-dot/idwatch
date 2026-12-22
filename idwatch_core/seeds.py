@@ -35,8 +35,8 @@ def _parse_seed_input(raw):
         value = value.strip()
         if not value:
             return None
-        return value, (label or "id")
-    return text, "id"
+        return value, (label or "seeder")
+    return text, "seeder"
 
 
 def _parse_file_line(line):
@@ -52,7 +52,7 @@ def _parse_file_line(line):
         value = value.strip()
         if label and value and value.strip("="):
             return value, label
-    return text, "id"
+    return text, "seeder"
 
 
 class SeedStore:
@@ -75,8 +75,8 @@ class SeedStore:
         if parsed is None:
             return
         value, label = parsed
-        if label == "id":
-            self.cli_labels.setdefault(value, "id")
+        if label == "seeder":
+            self.cli_labels.setdefault(value, "seeder")
         else:
             self.cli_labels[value] = label
 
@@ -183,7 +183,7 @@ class SeedStore:
             if value in self.seeds:
                 return False, "duplicate", "seed sudah ada, tidak ditambah"
 
-            line = value if label == "id" else f"{label}={value}"
+            line = value if label == "seeder" else f"{label}={value}"
             try:
                 parent = os.path.dirname(os.path.abspath(self.ids_file))
                 if parent:

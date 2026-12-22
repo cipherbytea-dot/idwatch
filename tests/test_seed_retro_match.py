@@ -94,7 +94,7 @@ class TestSeedRetroMatch(unittest.TestCase):
             get_event = source._events[0]
             self.assertTrue(get_event["matched"])
             self.assertEqual(get_event["seed"], "1042")
-            self.assertIn("{id}", get_event["template"])
+            self.assertIn("{seeder}", get_event["template"])
 
             # The POST event should remain no-seed (seed not in its URL)
             post_event = source._events[1]
@@ -236,7 +236,7 @@ class TestSeedRetroMatch(unittest.TestCase):
             self.assertEqual(len(persisted), 1)
             row = persisted[0]
             self.assertEqual(row["source"], "proxy")
-            self.assertEqual(row["template"], "/api/users/{id}")
+            self.assertEqual(row["template"], "/api/users/{seeder}")
             self.assertEqual(row["url"], "https://target.test/api/users/1042")
             self.assertEqual(row["http_status"], 200)
             self.assertEqual(row["content_type"], "")

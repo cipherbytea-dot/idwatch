@@ -489,7 +489,7 @@ user_id=1042      # label -> placeholder {user_id}
 ```
 
 Label via `--id label=VALUE` atau baris `label=VALUE` di ids-file → placeholder `{label}` di
-template. Tanpa label → placeholder `{id}`.
+template. Tanpa label → placeholder `{seeder}`.
 
 ---
 

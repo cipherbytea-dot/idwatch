@@ -67,7 +67,7 @@ def _build_main_parser():
         "--id", action="append", default=[], metavar="[label=]VALUE",
         help=(
             "Extra seed (repeatable). Optional label gives placeholder {label}; "
-            "without label placeholder is {id}."
+            "without label placeholder is {seeder}."
         ),
     )
     parser.add_argument(
