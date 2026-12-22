@@ -149,9 +149,11 @@ class TUIDataSource:
         Only events that were dropped for ``no-seed`` are re-evaluated:
         out-of-scope / filtered / source / small-response rows stay dropped
         (drop-before-store). The request body is recovered from the mirrored
-        raw request so body-only seeds match, with the same ``max_body`` guard
-        as live ingest. Retro-matched rows are persisted through the injected
-        hook so events.csv / BASE.bodies stay consistent after a restart.
+        raw request so body-only seeds match regardless of body length: the
+        raw request is already trusted ingest input, so max_body is not applied
+        a second time here. Retro-matched rows are persisted through the
+        injected hook so events.csv / BASE.bodies stay consistent after a
+        restart.
         """
         from ..matcher import match_event
 
@@ -173,9 +175,9 @@ class TUIDataSource:
                     continue
 
                 content_type, body = split_raw_request(event.get("req_text"))
-                if isinstance(body, str) and self.maxlen.max_body > 0:
-                    if len(body.encode("utf-8", "ignore")) > self.maxlen.max_body:
-                        body = None
+                # No max_body guard here: the raw request is already trusted
+                # input and a user-added seed must match even when the body is
+                # larger than the streaming ingest limit.
                 try:
                     result = match_event(url, body, self.seed_store)
                 except Exception:

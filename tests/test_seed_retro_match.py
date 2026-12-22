@@ -244,8 +244,8 @@ class TestSeedRetroMatch(unittest.TestCase):
             self.assertEqual(row["resp_body"], '{"ok": true}')
             self.assertEqual(row["matched_seed"], "1042")
 
-    def test_body_over_max_body_is_not_retro_matched(self):
-        """max_body guard still applies to bodies recovered from raw text."""
+    def test_body_over_max_body_is_retro_matched(self):
+        """Retro-match ignores max_body: any body length must be scannable."""
         with tempfile.TemporaryDirectory() as tmp:
             ids_file = os.path.join(tmp, "ids.txt")
             open(ids_file, "w").close()
@@ -265,8 +265,10 @@ class TestSeedRetroMatch(unittest.TestCase):
 
             source.add_seed("order=888")
 
-            self.assertEqual(len(state.groups), 0)
-            self.assertFalse(source._events[0]["matched"])
+            self.assertEqual(len(state.groups), 1)
+            self.assertTrue(source._events[0]["matched"])
+            group = next(iter(state.groups.values()))
+            self.assertEqual(list(group.body_keys), ["order_id"])
 
 
 if __name__ == "__main__":
