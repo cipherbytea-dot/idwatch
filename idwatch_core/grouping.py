@@ -1,4 +1,6 @@
 """Grouping, tagging, priority ordering, sample IDs, and coverage view."""
+import hashlib
+import json
 from dataclasses import dataclass, field
 
 WRITE_METHODS = {"DELETE", "PUT", "PATCH"}
@@ -29,15 +31,45 @@ def normalize_template(template):
     return text or "/"
 
 
-def make_group_key(method, template, body_keys, query_keys=()):
+def body_hash_of(body):
+    """Stable short hash of a JSON body; empty for non-JSON/empty bodies.
+
+    Canonical JSON (sorted keys, compact separators) means formatting-only
+    differences collapse into the same group, while different payloads split.
+    """
+    if not isinstance(body, str) or not body.strip():
+        return ""
+    try:
+        data = json.loads(body)
+    except (ValueError, TypeError, RecursionError):
+        return ""
+    try:
+        canonical = json.dumps(
+            data, sort_keys=True, separators=(",", ":"), ensure_ascii=False
+        )
+    except (TypeError, ValueError):
+        canonical = body
+    return hashlib.sha256(
+        canonical.encode("utf-8", "ignore")
+    ).hexdigest()[:12]
+
+
+def make_group_key(method, template, body_keys, query_keys=(), body_hash=""):
     """Canonical group key:
-    (METHOD, normalized path, sorted body_keys, sorted query_keys)."""
-    return (
+    (METHOD, normalized path, sorted body_keys, sorted query_keys[, body_hash]).
+
+    body_hash is only appended for dedup-off candidates so existing keys stay
+    4-tuples and normal traffic keeps its historical dedup behavior.
+    """
+    key = (
         (method or "").upper(),
         normalize_template(template),
         tuple(sorted(body_keys or ())),
         tuple(sorted(query_keys or ())),
     )
+    if body_hash:
+        return key + (body_hash,)
+    return key
 
 
 @dataclass
@@ -61,6 +93,7 @@ class Group:
     source: str = ""
     first_seen: str = ""
     last_seen: str = ""
+    body_hash: str = ""
     _locations: set = field(default_factory=set)
     _seeds: set = field(default_factory=set)
 
@@ -76,12 +109,16 @@ class GroupingState:
 
     def add_event(self, *, timestamp, method, url, http_status, resp_len, source,
                   template, locations, matched_seeds, body_keys,
-                  body_template, example_body, tags, query_keys=()):
+                  body_template, example_body, tags, query_keys=(),
+                  dedup_off=False):
         keys = tuple(sorted(body_keys or ()))
         qkeys = tuple(sorted(query_keys or ()))
         method_up = (method or "").upper()
         template_norm = normalize_template(template)
-        key = make_group_key(method_up, template_norm, keys, qkeys)
+        body_hash = body_hash_of(example_body) if dedup_off else ""
+        key = make_group_key(
+            method_up, template_norm, keys, qkeys, body_hash=body_hash
+        )
         group = self.groups.get(key)
         if group is None:
             group = Group(
@@ -89,6 +126,7 @@ class GroupingState:
                 template=template_norm,
                 body_keys=keys,
                 query_keys=qkeys,
+                body_hash=body_hash,
             )
             self.groups[key] = group
 
@@ -133,16 +171,26 @@ class GroupingState:
         return sorted(
             self.groups.values(),
             key=lambda g: (impact_priority(g.method), g.method, g.template,
-                           g.body_keys, g.query_keys),
+                           g.body_keys, g.query_keys,
+                           getattr(g, "body_hash", "")),
         )
 
     def coverage_rows(self):
-        rows = []
+        # Coverage is per unique seed endpoint: body-hash variants of one
+        # dedup-off endpoint collapse back to a single coverage row.
+        aggregated = {}
         for seed in sorted(self.coverage):
             for key in sorted(self.coverage[seed]):
-                method, template, _body_keys, query_keys = key
-                rows.append([
-                    seed, method, template, ";".join(query_keys),
-                    self.coverage[seed][key],
-                ])
+                method, template, _body_keys, query_keys = key[:4]
+                marker = (seed, method, template, query_keys)
+                aggregated[marker] = (
+                    aggregated.get(marker, 0) + self.coverage[seed][key]
+                )
+        rows = []
+        for marker in sorted(aggregated):
+            seed, method, template, query_keys = marker
+            rows.append([
+                seed, method, template, ";".join(query_keys),
+                aggregated[marker],
+            ])
         return rows

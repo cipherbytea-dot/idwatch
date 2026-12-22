@@ -20,9 +20,9 @@ def _parse_decimal(value):
 
 
 def _parse_seed_input(raw):
-    """Parse ``value`` or ``label=value`` like the --id flag.
+    """Parse ``value``, ``label=value``, or ``d=value`` (dedup-off toggle).
 
-    Returns (value, label) or None when empty/invalid.
+    Returns (value, label, dedup_off) or None when empty/invalid.
     """
     if raw is None:
         return None
@@ -35,24 +35,49 @@ def _parse_seed_input(raw):
         value = value.strip()
         if not value:
             return None
-        return value, (label or "seeder")
-    return text, "seeder"
+        if label == "d":
+            if "=" in value:
+                sub_label, sub_value = value.split("=", 1)
+                sub_label = sub_label.strip()
+                sub_value = sub_value.strip()
+                if sub_label and sub_value:
+                    return sub_value, sub_label, True
+            return value, "seeder", True
+        return value, (label or "seeder"), False
+    if text.startswith("d:"):
+        value = text[2:].strip()
+        if value:
+            return value, "seeder", True
+    return text, "seeder", False
 
 
 def _parse_file_line(line):
     """Parse one ids-file line, preserving legacy raw value lines.
 
-    File lines may use ``label=value`` (persisted by TUI add). Base64-like
-    values whose post-'=' text is only padding are kept as raw values.
+    File lines may use ``label=value`` (persisted by TUI add) and ``d=value``
+    for the dedup-off toggle. ``d:value`` is also accepted. Base64-like values
+    whose post-'=' text is only padding are kept as raw values.
     """
     text = line.strip()
     if "=" in text:
         label, value = text.split("=", 1)
         label = label.strip()
         value = value.strip()
+        if label == "d" and value and value.strip("="):
+            if "=" in value:
+                sub_label, sub_value = value.split("=", 1)
+                sub_label = sub_label.strip()
+                sub_value = sub_value.strip()
+                if sub_label and sub_value:
+                    return sub_value, sub_label, True
+            return value, "seeder", True
         if label and value and value.strip("="):
-            return value, label
-    return text, "seeder"
+            return value, label, False
+    elif text.startswith("d:"):
+        value = text[2:].strip()
+        if value:
+            return value, "seeder", True
+    return text, "seeder", False
 
 
 class SeedStore:
@@ -62,7 +87,9 @@ class SeedStore:
         self.ids_file = ids_file
         self._lock = threading.RLock()
         self.cli_labels = {}   # value -> placeholder (from --id)
+        self.cli_dedup_off = set()  # values flagged dedup-off via --id d=...
         self.seeds = {}        # value -> placeholder (file + CLI combined)
+        self.dedup_off = set()  # seed values that disable body dedup
         self._numeric = {}     # Decimal -> (seed_value, placeholder)
         self._sig = None
 
@@ -74,11 +101,13 @@ class SeedStore:
         parsed = _parse_seed_input(raw)
         if parsed is None:
             return
-        value, label = parsed
+        value, label, dedup_off = parsed
         if label == "seeder":
             self.cli_labels.setdefault(value, "seeder")
         else:
             self.cli_labels[value] = label
+        if dedup_off:
+            self.cli_dedup_off.add(value)
 
     def _file_sig(self):
         try:
@@ -113,15 +142,20 @@ class SeedStore:
             old = set(self.seeds)
             text = self._read_file_stable()
             file_entries = []
-            seen = set()
+            file_labels = {}
+            file_dedup_off = set()
             for line in text.splitlines():
                 value_line = line.strip()
                 if not value_line or value_line.startswith("#"):
                     continue
-                value, label = _parse_file_line(value_line)
-                if value in seen:
+                value, label, dedup_off = _parse_file_line(value_line)
+                if value in file_labels:
+                    if dedup_off:
+                        file_dedup_off.add(value)
                     continue
-                seen.add(value)
+                file_labels[value] = label
+                if dedup_off:
+                    file_dedup_off.add(value)
                 file_entries.append((value, label))
 
             combined = {}
@@ -129,8 +163,10 @@ class SeedStore:
                 combined[value] = label
             for value, label in self.cli_labels.items():
                 combined[value] = label
+            dedup_off = set(file_dedup_off) | set(self.cli_dedup_off)
 
             self.seeds = combined
+            self.dedup_off = dedup_off
             self._rebuild_numeric()
             self._sig = self._file_sig()
 
@@ -179,11 +215,19 @@ class SeedStore:
             parsed = _parse_seed_input(raw)
             if parsed is None:
                 return False, "invalid", "seed tidak valid"
-            value, label = parsed
+            value, label, dedup_off = parsed
             if value in self.seeds:
-                return False, "duplicate", "seed sudah ada, tidak ditambah"
+                # Allow upgrading an existing seed to dedup-off via d=value.
+                if not (dedup_off and value not in self.dedup_off):
+                    return False, "duplicate", "seed sudah ada, tidak ditambah"
 
-            line = value if label == "seeder" else f"{label}={value}"
+            if dedup_off:
+                line = (
+                    f"d={value}" if label == "seeder"
+                    else f"d={label}={value}"
+                )
+            else:
+                line = value if label == "seeder" else f"{label}={value}"
             try:
                 parent = os.path.dirname(os.path.abspath(self.ids_file))
                 if parent:
@@ -203,6 +247,11 @@ class SeedStore:
             return True, "added", value
 
     # --- matching helpers ---
+
+    def is_dedup_off(self, value):
+        """True when the seed value was declared with the dedup-off toggle."""
+        with self._lock:
+            return value in self.dedup_off
 
     def match_str(self, value):
         """Exact whole-value string match (path segment / query value)."""

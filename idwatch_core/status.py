@@ -17,24 +17,35 @@ STATUS_FIELDS = ["group_key", "status", "notes", "updated_at"]
 
 
 def group_key_of(group):
-    """Readable group key tuple: (method, template, body_keys, query_keys)."""
-    return (
+    """Readable group key tuple:
+    (method, template, body_keys, query_keys[, body_hash])."""
+    base = (
         (group.method or "").upper(),
         group.template or "",
         tuple(sorted(group.body_keys or ())),
         tuple(sorted(getattr(group, "query_keys", ()) or ())),
     )
+    body_hash = getattr(group, "body_hash", "") or ""
+    if body_hash:
+        return base + (body_hash,)
+    return base
 
 
 def key_string(group_key):
-    """Format a group key tuple as `METHOD|path_template|body_keys|query_keys`."""
-    method, template, body_keys, query_keys = group_key
-    return "|".join([
+    """Format a group key tuple as `METHOD|path_template|body_keys|query_keys`.
+
+    Dedup-off groups append `|body_hash` so statuses stay independent per body.
+    """
+    method, template, body_keys, query_keys = group_key[:4]
+    parts = [
         method or "",
         template or "",
         ";".join(body_keys or ()),
         ";".join(query_keys or ()),
-    ])
+    ]
+    if len(group_key) > 4 and group_key[4]:
+        parts.append(group_key[4])
+    return "|".join(parts)
 
 
 class StatusStore:

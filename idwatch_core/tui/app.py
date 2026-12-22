@@ -367,6 +367,7 @@ class IdWatchApp(App):
         Binding("question_mark", "show_help", "Help"),
         Binding("r", "refresh_data", "Refresh"),
         Binding("i", "add_seed", "Add seed"),
+        Binding("d", "add_dedup_seed", "Dedup-off seed"),
         Binding("o", "manage_scope", "Scope"),
         Binding("l", "manage_limits", "Batas len"),
         Binding("a", "manage_profiles", "Profiles"),
@@ -484,6 +485,44 @@ class IdWatchApp(App):
         self.push_screen(
             InputModal(
                 "Seed baru (nilai atau label=nilai):",
+                "12345 atau user=999",
+            ),
+            apply,
+        )
+
+    def action_add_dedup_seed(self):
+        if self._blocked_for_edit_key():
+            return
+
+        def apply(value):
+            if value is None:
+                return
+            raw = str(value).strip()
+            if not raw:
+                self.notify("seed tidak boleh kosong", severity="warning")
+                return
+            spec = raw if raw.startswith(("d=", "d:")) else f"d={raw}"
+            added, kind, detail = self.source.add_seed(spec)
+            if added:
+                ids_file = getattr(self.source, "ids_file", "ids.txt")
+                suffix = (
+                    " (berlaku untuk sesi live berikutnya)"
+                    if getattr(self.source, "mode", "") == "viewer"
+                    else ""
+                )
+                self.notify(
+                    f"seed dedup-off aktif: {detail} "
+                    f"(ditambahkan ke {ids_file}) \u2014 beda body JSON "
+                    f"tidak di-dedup{suffix}"
+                )
+            else:
+                severity = "warning" if kind in ("duplicate", "invalid") else "error"
+                self.notify(detail, severity=severity)
+            self._refresh_active()
+
+        self.push_screen(
+            InputModal(
+                "Seed baru (dedup-off; beda body JSON = baris terpisah):",
                 "12345 atau user=999",
             ),
             apply,

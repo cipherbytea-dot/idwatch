@@ -124,6 +124,7 @@ class MatchResult:
     body_template: str = ""
     tags: set = field(default_factory=set)
     id_location: str = ""
+    dedup_off: bool = False
 
 
 def _walk_json(node, key_path, depth, seed_store, in_array=False):
@@ -251,6 +252,11 @@ def match_event(url, body, seed_store):
         tags.add("mismatch-test")
     if is_bulk:
         tags.add("bulk")
+    dedup_off = any(
+        seed_store.is_dedup_off(seed) for seed in matched_seeds
+    )
+    if dedup_off:
+        tags.add("dedup-off")
 
     if len(locations) > 1:
         id_location = "mixed"
@@ -269,4 +275,5 @@ def match_event(url, body, seed_store):
         body_template=body_template,
         tags=tags,
         id_location=id_location,
+        dedup_off=dedup_off,
     )

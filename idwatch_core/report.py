@@ -272,6 +272,7 @@ def _dedup_groups(groups):
         key = make_group_key(
             group.method, group.template, group.body_keys,
             getattr(group, "query_keys", ()) or (),
+            body_hash=getattr(group, "body_hash", "") or "",
         )
         existing = unique.get(key)
         if existing is None:

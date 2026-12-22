@@ -137,7 +137,10 @@ def build_tree(groups):
         status = _status_of(group)
         body_keys = tuple(sorted(getattr(group, "body_keys", ()) or ()))
         query_keys = tuple(sorted(getattr(group, "query_keys", ()) or ()))
-        method_key = ("method", host, template, method, body_keys, query_keys)
+        method_key = (
+            "method", host, template, method, body_keys, query_keys,
+            getattr(group, "body_hash", "") or "",
+        )
         method_counts = _blank_counts()
         method_counts["endpoints"] = 1
         method_counts[status.lower()] = 1

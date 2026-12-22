@@ -1926,6 +1926,9 @@ HELP_TEXT = """\
      Event lama yang sebelumnya no-seed langsung di-rematch (path, query,
      body JSON) dan hasilnya ditulis ke events.csv; traffic out-of-scope
      tetap tidak disentuh.
+  d  Input seed baru mode dedup-off: nilai atau label=nilai.
+     Request yang match seed ini tidak di-dedup jika body JSON-nya beda
+     (baris terpisah di worklist); seed disimpan sebagai d=nilai.
   o  Overlay scope aktif (sumber cli/file).
      a: tambah scope (domain atau URL prefix), e: edit scope terpilih,
      d: hapus scope terpilih.

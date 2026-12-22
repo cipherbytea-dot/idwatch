@@ -216,6 +216,7 @@ class TUIDataSource:
                         body_template=result.body_template,
                         example_body=example_body,
                         tags=result.tags,
+                        dedup_off=result.dedup_off,
                     )
                 except Exception:
                     continue
@@ -501,6 +502,7 @@ class TUIDataSource:
                 g.template or "",
                 g.body_keys or (),
                 getattr(g, "query_keys", ()) or (),
+                getattr(g, "body_hash", "") or "",
             ),
         )
 
@@ -513,7 +515,7 @@ class TUIDataSource:
             for key in endpoints:
                 if visible is not None and key not in visible:
                     continue
-                method, template, _body_keys, _query_keys = key
+                method, template = key[0], key[1]
                 group = self.state.groups.get(key)
                 tags = group.tags if group is not None else set()
                 items.append((method, template, tags))

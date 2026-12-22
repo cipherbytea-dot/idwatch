@@ -51,6 +51,7 @@ Pilih salah satu:
 # Paling cepat: pakai flag --id (bisa diulang)
 --id 1042
 --id user_id=1042        # label -> placeholder {user_id}
+--id d=1042              # dedup-off: beda body JSON = baris worklist terpisah
 --id 1042 --id 550e8400-e29b-41d4-a716-446655440000
 
 # Atau lewat file (satu ID per baris, hot-reload)
@@ -63,6 +64,7 @@ File seed juga mendukung sintaks `label=nilai`:
 # ids.txt
 1042
 user_id=1042             # placeholder {user_id}
+d=1042                   # dedup-off: beda body JSON = baris terpisah
 550e8400-e29b-41d4-a716-446655440000
 ```
 
@@ -97,7 +99,8 @@ Gunakan `--scope` yang cocok dengan URL target. Scope juga bisa disimpan di `BAS
 - Login dan jelajahi fitur yang memakai ID objek Anda (profil, order, dokumen).
 - Burp meneruskan traffic → IdMirror POST ke `127.0.0.1:9000/ingest`.
 - Di TUI: `1` Endpoints, `2` Coverage, `3` Events, `4` Sitemap, `5` Compare, `?` Help.
-- Tekan `i` untuk menambah seed baru, `o` untuk mengelola scope aktif.
+- Tekan `i` untuk menambah seed baru, `d` untuk seed dedup-off (beda body JSON
+  tidak digabung), `o` untuk mengelola scope aktif.
 - Tekan `q` → report ditulis ke `out/report.events.csv`, `out/report.csv`,
   `out/report.xlsx`, `out/report.sitemap.csv`.
 
@@ -281,7 +284,8 @@ section, urutan method tetap (`DELETE → PUT → PATCH → POST → GET → HEA
 | `enter` | Di Compare: toggle centang `✓`/`☐` (sudah diuji ulang) pada finding terpilih; langsung tersimpan ke `findings.status.csv` |
 | `c` | Di Compare: copy JSON finding terpilih |
 | `r` | Refresh data |
-| `i` | Modal tambah seed: nilai polos atau `label=nilai`; dedup; append ke ids-file; berlaku mulai traffic berikutnya |
+| `i` | Modal tambah seed: nilai polos atau `label=nilai`; dedup; append ke ids-file; event lama `no-seed` langsung di-rematch |
+| `d` | Modal tambah seed mode dedup-off (`d=nilai`): request yang match seed ini tidak di-dedup jika body JSON-nya berbeda; event lama `no-seed` langsung di-rematch |
 | `o` | Overlay scope aktif (`cli`/`file`): `a` tambah, `e` edit scope terpilih, `d` hapus, `↑/↓` pilih, `esc` tutup; file disimpan ke `BASE.scope.txt` |
 | `a` | Modal attacker profiles (kredensial autorize): `n` baru, `e` edit, `d` hapus, `enter` detail, `esc` tutup (di Endpoints gunakan huruf kecil `a`) |
 | `Shift+A` | Di Endpoints: jalankan `autorize` background untuk semua worklist target; notifikasi `Autorize started` lalu `Findings ready: <folder target>/findings.html` (log `findings.log`). Di screen lain `Shift+A`/`A` tetap membuka modal profiles |
@@ -485,11 +489,17 @@ Alternatif lewat file `ids.txt` (satu ID per baris, komentar `#`, hot-reload):
 1042              # numerik
 ABC123            # alfanumerik
 user_id=1042      # label -> placeholder {user_id}
+d=1042            # dedup-off: beda body JSON = baris worklist terpisah
 550e8400-e29b...  # UUID
 ```
 
 Label via `--id label=VALUE` atau baris `label=VALUE` di ids-file → placeholder `{label}` di
 template. Tanpa label → placeholder `{seeder}`.
+
+Toggle dedup-off (`d=VALUE`, `d:VALUE`, atau key `d` di TUI) membuat seed tersebut tidak
+di-dedup antar body JSON berbeda: payload yang sama tetap satu baris, payload beda menjadi
+baris terpisah (mis. operasi GraphQL berbeda di endpoint yang sama). Seed ditandai tag
+`dedup-off`; bodi dibandingkan setelah normalisasi JSON (urutan key/whitespace diabaikan).
 
 ---
 
@@ -510,6 +520,7 @@ template. Tanpa label → placeholder `{seeder}`.
 
 Worklist dedup: varian trailing/duplicate slash, urutan param query, case method, dan seed
 berbeda pada endpoint sama digabung menjadi satu baris (`sample_ids` berisi semua seed).
+Pengecualian: seed dengan toggle dedup-off tidak digabung bila body JSON-nya berbeda.
 `BASE.events.csv` tetap log mentah tanpa dedup.
 
 ---
@@ -521,6 +532,7 @@ berbeda pada endpoint sama digabung menjadi satu baris (`sample_ids` berisi semu
 | `BOLA-candidate` | Seed match di path/query/body (tetap di CSV/XLSX; tidak ditampilkan di TUI) |
 | `mismatch-test` | Seed **sama** muncul di path **DAN** body (test mismatch manual); di TUI hanya hint detail |
 | `bulk` | Seed di dalam JSON array; di TUI hanya hint detail |
+| `dedup-off` | Seed match dengan toggle dedup-off; beda body JSON menjadi baris worklist terpisah |
 
 ---
 

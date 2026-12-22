@@ -67,7 +67,8 @@ def _build_main_parser():
         "--id", action="append", default=[], metavar="[label=]VALUE",
         help=(
             "Extra seed (repeatable). Optional label gives placeholder {label}; "
-            "without label placeholder is {seeder}."
+            "without label placeholder is {seeder}. Prefix d= disables dedup "
+            "across different JSON bodies for that seed."
         ),
     )
     parser.add_argument(
@@ -155,7 +156,7 @@ def _request_text_for_row(row):
     })
 
 
-def _state_from_rows(rows):
+def _state_from_rows(rows, seed_store=None):
     """Rebuild grouping state from BASE.events.csv rows (export)."""
     state = GroupingState()
     for row in rows:
@@ -164,6 +165,9 @@ def _state_from_rows(rows):
             continue
         locations = {loc for loc in (row.get("locations") or "").split(";") if loc}
         tags = {tag for tag in (row.get("tags") or "").split(";") if tag}
+        dedup_off = "dedup-off" in tags
+        if not dedup_off and seed_store is not None:
+            dedup_off = any(seed_store.is_dedup_off(seed) for seed in seeds)
         body_keys = [k for k in (row.get("body_keys") or "").split(";") if k]
         query_keys = [k for k in (row.get("query_keys") or "").split(";") if k]
         raw_status = row.get("http_status")
@@ -192,6 +196,7 @@ def _state_from_rows(rows):
             body_template=row.get("body_template") or "",
             example_body=row.get("example_body") or "",
             tags=tags,
+            dedup_off=dedup_off,
         )
     return state
 
@@ -212,7 +217,8 @@ def _run_export(argv):
         print(f"[error] {events_path} not found", file=sys.stderr)
         return 2
     rows = read_events(events_path)
-    state = _state_from_rows(rows)
+    seed_store = SeedStore(_sibling_path(base, "ids.txt"), [])
+    state = _state_from_rows(rows, seed_store)
     grouped = state.sorted_groups()
     status_store = StatusStore(base + ".status.csv")
     write_grouped(base, grouped, state.coverage_rows(), status_store=status_store)
@@ -261,10 +267,10 @@ def _run_tui_viewer(argv):
         return 1
 
     rows = read_events(events_path)
-    state = _state_from_rows(rows)
+    seed_store = SeedStore(ids_file, [])
+    state = _state_from_rows(rows, seed_store)
     status_store = StatusStore(base + ".status.csv")
     status_store.merge_into_groups(state.groups.values())
-    seed_store = SeedStore(ids_file, [])
     scope_store = ScopeStore(
         base, [], warn=lambda msg: print(f"[warn] {msg}", file=sys.stderr)
     )
@@ -341,7 +347,7 @@ def _run_server(argv):
     events_path = args.out + ".events.csv"
     if os.path.exists(events_path):
         existing_rows = read_events(events_path)
-        state = _state_from_rows(existing_rows)
+        state = _state_from_rows(existing_rows, seed_store)
     else:
         state = GroupingState()
     lock = threading.Lock()
@@ -496,6 +502,7 @@ def _run_server(argv):
                 body_keys=result.body_keys, query_keys=result.query_keys,
                 body_template=result.body_template,
                 example_body=example_body, tags=result.tags,
+                dedup_off=result.dedup_off,
             )
             if tui_source is not None:
                 tui_source.touch_group(group)
