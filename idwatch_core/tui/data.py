@@ -122,10 +122,14 @@ class TUIDataSource:
 
     # --- seed/scope editing (allowed runtime writes) -----------------------
 
-    def scope_items(self):
+    def scope_items(self, kind=None):
         if self.scope_store is not None:
-            return self.scope_store.items()
-        return [(scope, "cli") for scope in self.scopes]
+            return self.scope_store.items(kind)
+        if kind == "deny":
+            return []
+        if kind in ("allow", None):
+            return [(scope, "cli") for scope in self.scopes]
+        return []
 
     def scope_values(self):
         if self.scope_store is not None:
@@ -262,20 +266,20 @@ class TUIDataSource:
         return rebuilt
 
 
-    def scope_add(self, raw):
+    def scope_add(self, raw, kind="allow"):
         if self.scope_store is None:
             return False, "scope store tidak tersedia"
-        return self.scope_store.add(raw)
+        return self.scope_store.add(raw, kind=kind)
 
-    def scope_edit(self, index, raw):
+    def scope_edit(self, index, raw, kind="allow"):
         if self.scope_store is None:
             return False, "scope store tidak tersedia"
-        return self.scope_store.edit(index, raw)
+        return self.scope_store.edit(index, raw, kind=kind)
 
-    def scope_remove(self, index):
+    def scope_remove(self, index, kind="allow"):
         if self.scope_store is None:
             return False, "scope store tidak tersedia"
-        return self.scope_store.remove(index)
+        return self.scope_store.remove(index, kind=kind)
 
     # --- attacker credential profiles (autorize) ---------------------------
 

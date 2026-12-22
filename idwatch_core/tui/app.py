@@ -272,9 +272,13 @@ ScopeOverlay {
     text-style: bold;
     color: #c0caf5;
 }
-#scope-table {
+#allow-title, #deny-title {
+    height: 1;
+    margin: 0 0 0 0;
+}
+#allow-table, #deny-table {
     height: 1fr;
-    margin: 1 0;
+    margin: 0 0 1 0;
 }
 #scope-hint {
     color: #565f89;

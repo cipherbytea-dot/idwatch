@@ -14,7 +14,7 @@ from textual.widgets.option_list import Option
 from ..sitemap import build_tree, total_counts, total_nodes
 from ..status import STATUS_VALUES
 from . import actions
-from .themes import ACCENT, DIMMED, SEED_MATCH, TEXT
+from .themes import ACCENT, DIMMED, ERROR, SEED_MATCH, TEXT
 from .widgets import (
     BolaTable, DetailPanel, EventLog, FooterBar, SeedPanel, SessionHeader,
     SitemapPanel, _fit, legend_text, title_text,
@@ -215,63 +215,127 @@ class StatusSelectModal(ModalScreen):
 
 
 class ScopeOverlay(ModalScreen):
-    """Overlay listing active scopes (cli/file), add/remove with persistence."""
+    """Overlay for allow/deny scope rules with file persistence."""
 
     BINDINGS = [
         Binding("escape", "close", "Tutup", show=False),
         Binding("a", "add_scope", "Tambah", show=False),
         Binding("e", "edit_scope", "Edit", show=False),
         Binding("d", "delete_scope", "Hapus", show=False),
+        Binding("tab", "toggle_section", "Pindah", show=False, priority=True),
+        Binding("right", "focus_deny", "Deny", show=False),
+        Binding("left", "focus_allow", "Allow", show=False),
     ]
+
+    def __init__(self):
+        super().__init__()
+        self.focused_section = "allow"
 
     def compose(self) -> ComposeResult:
         with Vertical(id="scope-dialog"):
+            yield Static("Scope Rules", id="scope-title")
+            yield Static("", id="allow-title")
+            yield DataTable(id="allow-table")
+            yield Static("", id="deny-title")
+            yield DataTable(id="deny-table")
             yield Static(
-                "Scope Aktif  (a: tambah  e: edit  d: hapus  esc: tutup)",
-                id="scope-title",
-            )
-            yield DataTable(id="scope-table")
-            yield Static(
-                "Perubahan berlaku mulai traffic berikutnya; "
-                "baris worklist lama tetap.",
+                "Tab/\u2192: DENY  \u2190: ALLOW  a: tambah  "
+                "e: edit  d: hapus  esc: tutup",
                 id="scope-hint",
             )
 
     def on_mount(self):
-        table = self.query_one("#scope-table", DataTable)
-        table.cursor_type = "row"
-        table.add_columns("#", "Scope", "Source")
+        for kind in ("allow", "deny"):
+            table = self.query_one(f"#{kind}-table", DataTable)
+            table.cursor_type = "row"
+            table.add_columns("#", "Scope", "Source")
         self._populate()
-        table.focus()
+        self._focus_section("allow")
 
     def _is_viewer(self):
         return getattr(self.app.source, "mode", "") == "viewer"
 
-    def _items(self):
+    def _table(self, kind):
+        return self.query_one(f"#{kind}-table", DataTable)
+
+    def _items(self, kind):
         try:
-            return list(self.app.source.scope_items())
+            return list(self.app.source.scope_items(kind))
+        except TypeError:
+            if kind != "allow":
+                return []
+            try:
+                return list(self.app.source.scope_items())
+            except Exception:
+                return []
         except Exception:
             return []
 
     def _populate(self):
-        table = self.query_one("#scope-table", DataTable)
-        previous = table.cursor_row if table.row_count else 0
-        table.clear()
-        items = self._items()
-        for index, (raw, source) in enumerate(items):
-            table.add_row(str(index + 1), raw, source)
-        if items:
-            row = min(max(previous, 0), len(items) - 1)
+        for kind in ("allow", "deny"):
+            table = self._table(kind)
+            previous = table.cursor_row if table.row_count else 0
+            table.clear()
+            items = self._items(kind)
+            row_style = ERROR if kind == "deny" else TEXT
+            for index, (raw, source) in enumerate(items):
+                table.add_row(
+                    Text(str(index + 1), style=DIMMED),
+                    Text(str(raw), style=row_style),
+                    Text(str(source), style=DIMMED),
+                )
+            if items:
+                row = min(max(previous, 0), len(items) - 1)
+                try:
+                    table.move_cursor(row=row, animate=False)
+                except Exception:
+                    pass
+        self._update_titles()
+
+    def _update_titles(self):
+        for kind in ("allow", "deny"):
+            items = self._items(kind)
+            active = self.focused_section == kind
+            label = kind.upper()
+            tag = "ALLOW (in-scope)" if kind == "allow" else "DENY (excluded)"
+            title = Text()
+            title.append(("\u25b8 " if active else "  ") + tag, style=(
+                f"bold {ACCENT}" if active else DIMMED
+            ))
+            title.append(f"  [{len(items)}]", style=DIMMED)
+            if active:
+                title.append("  — fokus", style=ACCENT)
             try:
-                table.move_cursor(row=row, animate=False)
+                self.query_one(f"#{kind}-title", Static).update(title)
             except Exception:
                 pass
 
-    def _selected_index(self):
-        items = self._items()
+    def _focus_section(self, kind):
+        if kind not in ("allow", "deny"):
+            kind = "allow"
+        self.focused_section = kind
+        self._update_titles()
+        try:
+            self._table(kind).focus()
+        except Exception:
+            pass
+
+    def action_toggle_section(self):
+        self._focus_section(
+            "deny" if self.focused_section == "allow" else "allow"
+        )
+
+    def action_focus_deny(self):
+        self._focus_section("deny")
+
+    def action_focus_allow(self):
+        self._focus_section("allow")
+
+    def _selected_index(self, kind):
+        items = self._items(kind)
         if not items:
             return None
-        table = self.query_one("#scope-table", DataTable)
+        table = self._table(kind)
         row = table.cursor_row
         if row is None or row < 0 or row >= len(items):
             return None
@@ -281,6 +345,14 @@ class ScopeOverlay(ModalScreen):
         return " (berlaku untuk sesi live berikutnya)" if self._is_viewer() else ""
 
     def action_add_scope(self):
+        kind = self.focused_section
+        if kind == "deny":
+            title = "Tambah Scope DENY (domain atau URL prefix, boleh diawali !):"
+            hint = "!staging.vercel.com atau !https://vercel.com/internal"
+        else:
+            title = "Tambah Scope ALLOW (domain atau URL prefix):"
+            hint = "vercel.com atau https://vercel.com/api"
+
         def apply(value):
             if value is None:
                 return
@@ -288,7 +360,7 @@ class ScopeOverlay(ModalScreen):
             if not raw:
                 self.app.notify("scope tidak boleh kosong", severity="warning")
                 return
-            ok, msg = self.app.source.scope_add(raw)
+            ok, msg = self.app.source.scope_add(raw, kind=kind)
             if ok:
                 self.app.notify(
                     "scope aktif mulai traffic berikutnya" + self._toast_suffix()
@@ -297,21 +369,22 @@ class ScopeOverlay(ModalScreen):
                 self.app.notify(msg, severity="error")
             self._populate()
 
-        self.app.push_screen(
-            InputModal(
-                "Tambah Scope (domain atau URL prefix):",
-                "vercel.com atau https://vercel.com/api",
-            ),
-            apply,
-        )
+        self.app.push_screen(InputModal(title, hint), apply)
 
     def action_edit_scope(self):
-        index = self._selected_index()
+        kind = self.focused_section
+        index = self._selected_index(kind)
         if index is None:
             self.app.notify("tidak ada scope terpilih", severity="warning")
             return
-        items = self._items()
+        items = self._items(kind)
         current = items[index][0] if index < len(items) else ""
+        if kind == "deny":
+            title = "Edit Scope DENY (domain atau URL prefix):"
+            hint = "staging.vercel.com atau https://vercel.com/internal"
+        else:
+            title = "Edit Scope ALLOW (domain atau URL prefix):"
+            hint = "vercel.com atau https://vercel.com/api"
 
         def apply(value):
             if value is None:
@@ -320,7 +393,7 @@ class ScopeOverlay(ModalScreen):
             if not raw:
                 self.app.notify("scope tidak boleh kosong", severity="warning")
                 return
-            ok, msg = self.app.source.scope_edit(index, raw)
+            ok, msg = self.app.source.scope_edit(index, raw, kind=kind)
             if ok:
                 self.app.notify(
                     "scope diubah mulai traffic berikutnya" + self._toast_suffix()
@@ -330,20 +403,17 @@ class ScopeOverlay(ModalScreen):
             self._populate()
 
         self.app.push_screen(
-            InputModal(
-                "Edit Scope (domain atau URL prefix):",
-                "vercel.com atau https://vercel.com/api",
-                value=current,
-            ),
+            InputModal(title, hint, value=current),
             apply,
         )
 
     def action_delete_scope(self):
-        index = self._selected_index()
+        kind = self.focused_section
+        index = self._selected_index(kind)
         if index is None:
             self.app.notify("tidak ada scope terpilih", severity="warning")
             return
-        ok, msg = self.app.source.scope_remove(index)
+        ok, msg = self.app.source.scope_remove(index, kind=kind)
         if ok:
             self.app.notify(
                 "scope dihapus; baris worklist lama tetap" + self._toast_suffix()
@@ -800,6 +870,7 @@ class EndpointsScreen(_BaseScreen):
         self.filter_text = ""
         self.prefix_filter = ""
         self._sig = None
+        self._footer_base = ""
 
     def compose_body(self):
         yield BolaTable(id="table")
@@ -860,7 +931,22 @@ class EndpointsScreen(_BaseScreen):
             message = f"Viewing {len(groups)} groups"
         else:
             message = f"Viewing {len(groups)}/{len(all_groups)} groups"
-        self._set_footer(message)
+        self._footer_base = message
+        self._update_footer()
+
+    def _update_footer(self):
+        base = getattr(self, "_footer_base", "")
+        try:
+            count = len(self.query_one("#table", BolaTable).get_selected_groups())
+        except Exception:
+            count = 0
+        if count:
+            self._set_footer(f"{base}  \u2022  Selected: {count}")
+        else:
+            self._set_footer(base)
+
+    def _on_selection_changed(self):
+        self._update_footer()
 
     def _show_selected(self):
         group = self.query_one("#table", BolaTable).selected_group()
@@ -925,6 +1011,24 @@ class EndpointsScreen(_BaseScreen):
 
     def action_cycle_status(self):
         table = self.query_one("#table", BolaTable)
+        selected = table.get_selected_groups()
+        if selected:
+            def apply_bulk(status):
+                if status is None:
+                    return
+                source = _source(self)
+                for group in selected:
+                    source.set_status(group, status)
+                self.notify(
+                    f"status: {status} ({len(selected)} endpoint)"
+                )
+                table.clear_selection(render=False)
+                self.refresh_from_source(force=True)
+                self._show_selected()
+
+            self.app.push_screen(StatusSelectModal("TODO"), apply_bulk)
+            return
+
         group = table.selected_group()
         if group is None:
             return
@@ -1929,10 +2033,12 @@ HELP_TEXT = """\
   d  Input seed baru mode dedup-off: nilai atau label=nilai.
      Request yang match seed ini tidak di-dedup jika body JSON-nya beda
      (baris terpisah di worklist); seed disimpan sebagai d=nilai.
-  o  Overlay scope aktif (sumber cli/file).
-     a: tambah scope (domain atau URL prefix), e: edit scope terpilih,
-     d: hapus scope terpilih.
+  o  Overlay scope aktif dua section ALLOW / DENY (Tab atau kiri/kanan
+     pindah section). a: tambah scope, e: edit scope terpilih, d: hapus
+     scope terpilih (domain atau URL prefix). Deny ditulis dengan prefix !
+     di BASE.scope.txt; allow menang OR lalu deny mengecualikan.
      Perubahan ditulis ke BASE.scope.txt; berlaku mulai traffic berikutnya.
+     Minimal satu scope ALLOW wajib ada (deny saja tetap default deny).
      Hapus scope TIDAK menghapus baris worklist/events lama.
   Mode viewer: edit tetap persisten, berlaku untuk sesi live berikutnya.
 
@@ -1950,9 +2056,11 @@ HELP_TEXT = """\
   enter  Tampilkan / sembunyikan detail panel
   /  Filter
   t  Tag filter (all/MT/BULK)   m  Method filter
+  Shift+\u2191/\u2193/Home/End  Extend multi-select dari anchor (baris terpilih di-highlight)
+  Ctrl+A  Pilih semua baris terlihat      Esc  Bersihkan seleksi
   x  Buka pilihan status (TODO/VULN/SAFE);
-     \u2191/\u2193 pilih, enter simpan. Baris langsung regroup ke
-     section status barunya.
+     \u2191/\u2193 pilih, enter simpan. Jika ada seleksi, status diterapkan ke
+     semua baris terpilih sekaligus; baris regroup ke section status barunya.
   n  Edit notes            u  Toggle "only TODO" filter
   c  Copy example_url      C  Copy example_body
   ctrl+d  Clear history TUI (konfirmasi; CSV/sidecar tidak dihapus)

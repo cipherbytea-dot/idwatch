@@ -8,9 +8,9 @@ from textual.binding import Binding
 from textual.containers import Horizontal, Vertical
 from textual.widgets import DataTable, Static, Tree
 
-from ..status import STATUS_VALUES
+from ..status import STATUS_VALUES, group_key_of
 from .themes import (
-    ACCENT, DIMMED, ERROR, SEED_MATCH, STATUS_STYLE, TEXT,
+    ACCENT, DIMMED, ERROR, SEED_MATCH, SELECTED_BG, STATUS_STYLE, TEXT,
     method_color, method_text, status_text,
 )
 
@@ -138,6 +138,15 @@ class FooterBar(Horizontal):
 class BolaTable(DataTable):
     """Grouped BOLA candidates rendered in status sections (TODO..SKIP)."""
 
+    BINDINGS = [
+        Binding("shift+up", "extend_selection_up", "Extend up", show=False),
+        Binding("shift+down", "extend_selection_down", "Extend down", show=False),
+        Binding("shift+home", "extend_selection_home", "Extend home", show=False),
+        Binding("shift+end", "extend_selection_end", "Extend end", show=False),
+        Binding("ctrl+a", "select_all_groups", "Select all", show=False),
+        Binding("escape", "clear_selection_action", "Clear selection", show=False),
+    ]
+
     def __init__(self, **kwargs):
         kwargs.setdefault("zebra_stripes", True)
         kwargs.setdefault("cursor_type", "row")
@@ -150,6 +159,9 @@ class BolaTable(DataTable):
         self._last_groups = []
         self._last_show_headers = True
         self._last_width = 0
+        self._multi_select = False
+        self._anchor_row = None
+        self._selected_rows = set()
 
     def on_mount(self):
         self.add_columns("#", "Method", "Path", "Loc", "Seeds", "Notes")
@@ -166,6 +178,117 @@ class BolaTable(DataTable):
         self._last_width = self.size.width or 0
         self._render(self._last_groups, show_status_headers)
 
+    # --- multi-select -------------------------------------------------------
+
+    def get_selected_groups(self):
+        """Return Group objects for currently selected rows (deduped, ordered)."""
+        if not self._selected_rows or not self.rows_meta:
+            return []
+        out = []
+        seen = set()
+        for row_index in sorted(self._selected_rows):
+            if not (0 <= row_index < len(self.rows_meta)):
+                continue
+            kind, value = self.rows_meta[row_index]
+            if kind != "group":
+                continue
+            key = group_key_of(value)
+            if key in seen:
+                continue
+            seen.add(key)
+            out.append(value)
+        return out
+
+    def clear_selection(self, render=True):
+        had_selection = bool(
+            self._selected_rows or self._multi_select
+            or self._anchor_row is not None
+        )
+        self._selected_rows.clear()
+        self._multi_select = False
+        self._anchor_row = None
+        if had_selection and render and self._last_groups:
+            self._render(self._last_groups, self._last_show_headers)
+            self._notify_selection_changed()
+        return had_selection
+
+    def _notify_selection_changed(self):
+        try:
+            handler = getattr(self.screen, "_on_selection_changed", None)
+            if callable(handler):
+                handler()
+        except Exception:
+            pass
+
+    def _apply_range(self, anchor, target):
+        lo, hi = sorted((anchor, target))
+        self._selected_rows = {
+            index for index in range(lo, hi + 1)
+            if 0 <= index < len(self.rows_meta)
+            and self.rows_meta[index][0] == "group"
+        }
+
+    def _extend_selection(self, target):
+        if not self.rows_meta:
+            return
+        max_row = min(self.row_count, len(self.rows_meta)) - 1
+        if max_row < 0:
+            return
+        target = max(0, min(int(target), max_row))
+        if self._anchor_row is None:
+            cursor = self.cursor_row
+            if cursor is None:
+                cursor = target
+            self._anchor_row = max(0, min(cursor, max_row))
+        self._multi_select = True
+        try:
+            self.move_cursor(row=target, animate=False)
+        except Exception:
+            pass
+        self._apply_range(self._anchor_row, target)
+        if self._last_groups:
+            self._render(self._last_groups, self._last_show_headers)
+        self._notify_selection_changed()
+
+    def action_extend_selection_up(self):
+        cursor = self.cursor_row if self.cursor_row is not None else 0
+        self._extend_selection(cursor - 1)
+
+    def action_extend_selection_down(self):
+        cursor = self.cursor_row if self.cursor_row is not None else -1
+        self._extend_selection(cursor + 1)
+
+    def action_extend_selection_home(self):
+        self._extend_selection(0)
+
+    def action_extend_selection_end(self):
+        self._extend_selection(max(0, self.row_count - 1))
+
+    def action_select_all_groups(self):
+        if not self.rows_meta:
+            return
+        self._selected_rows = {
+            index for index, (kind, _) in enumerate(self.rows_meta)
+            if kind == "group"
+        }
+        self._multi_select = bool(self._selected_rows)
+        if self._anchor_row is None:
+            first = next(iter(sorted(self._selected_rows)), 0)
+            self._anchor_row = first
+        if self._last_groups:
+            self._render(self._last_groups, self._last_show_headers)
+        self._notify_selection_changed()
+
+    def action_clear_selection_action(self):
+        if self.clear_selection():
+            return
+        # No active selection: preserve Escape's previous screen behavior.
+        handler = getattr(self.screen, "action_close_filter", None)
+        if callable(handler):
+            handler()
+
+    # --- rendering ----------------------------------------------------------
+
     def move_to_status(self, status):
         """Move the cursor to the first group row of a status section."""
         target = (status or "TODO").upper()
@@ -181,13 +304,17 @@ class BolaTable(DataTable):
         group = self.selected_group()
         if group is None:
             return None
-        return (group.method, group.template, group.body_keys, group.query_keys)
+        return group_key_of(group)
 
     def _render(self, groups, show_status_headers):
         selected_key = self._current_key()
+        selected_group_keys = {
+            group_key_of(group) for group in self.get_selected_groups()
+        }
         self.clear()
         self.rows_meta = []
         self.groups = list(groups)
+        new_selected_rows = set()
         # Use this table's own width: it lives inside the bordered panel, so
         # app width would overshoot by the border/padding columns.
         width = self.size.width
@@ -231,7 +358,9 @@ class BolaTable(DataTable):
             seeds = g.matched_seed or ""
             notes = " ".join(str(getattr(g, "notes", "") or "").split())
             row_index = len(self.rows_meta)
-            self.add_row(
+            group_key = group_key_of(g)
+            is_selected = group_key in selected_group_keys
+            cells = [
                 Text(str(number), style=DIMMED),
                 method_text(g.method),
                 Text(_fit(g.template or "", path_width), style=TEXT),
@@ -241,13 +370,20 @@ class BolaTable(DataTable):
                     _fit(notes or "-", notes_width),
                     style=TEXT if notes else DIMMED,
                 ),
-                height=1,
-            )
+            ]
+            if is_selected:
+                for cell in cells:
+                    cell.stylize(SELECTED_BG)
+                new_selected_rows.add(row_index)
+            self.add_row(*cells, height=1)
             self.rows_meta.append(("group", g))
-            key = (g.method, g.template, g.body_keys, g.query_keys)
-            if selected_key is not None and key == selected_key:
+            if selected_key is not None and group_key == selected_key:
                 restore_row = row_index
 
+        self._selected_rows = new_selected_rows
+        if not self._selected_rows:
+            self._multi_select = False
+            self._anchor_row = None
         if self.groups:
             if restore_row is None:
                 restore_row = next(

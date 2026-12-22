@@ -286,16 +286,17 @@ section, urutan method tetap (`DELETE → PUT → PATCH → POST → GET → HEA
 | `r` | Refresh data |
 | `i` | Modal tambah seed: nilai polos atau `label=nilai`; dedup; append ke ids-file; event lama `no-seed` langsung di-rematch |
 | `d` | Modal tambah seed mode dedup-off (`d=nilai`): request yang match seed ini tidak di-dedup jika body JSON-nya berbeda; event lama `no-seed` langsung di-rematch |
-| `o` | Overlay scope aktif (`cli`/`file`): `a` tambah, `e` edit scope terpilih, `d` hapus, `↑/↓` pilih, `esc` tutup; file disimpan ke `BASE.scope.txt` |
+| `o` | Overlay scope aktif dua section **ALLOW** / **DENY** (`Tab`/`→` ke DENY, `←` ke ALLOW): `a` tambah, `e` edit scope terpilih, `d` hapus, `↑/↓` pilih, `esc` tutup; file disimpan ke `BASE.scope.txt` (deny diawali `!`). Ingest hanya jalan jika minimal satu ALLOW ada; deny mengecualikan setelah allow |
 | `a` | Modal attacker profiles (kredensial autorize): `n` baru, `e` edit, `d` hapus, `enter` detail, `esc` tutup (di Endpoints gunakan huruf kecil `a`) |
 | `Shift+A` | Di Endpoints: jalankan `autorize` background untuk semua worklist target; notifikasi `Autorize started` lalu `Findings ready: <folder target>/findings.html` (log `findings.log`). Di screen lain `Shift+A`/`A` tetap membuka modal profiles |
 | `↑` `↓` | Navigasi baris / pilih scope |
+| `Shift+↑` `Shift+↓` | Di Endpoints: extend multi-select dari anchor; `Shift+Home`/`Shift+End` pilih sampai ujung; `Ctrl+A` pilih semua baris terlihat; `Esc` bersihkan seleksi. Footer menampilkan `Selected: N` |
 | `enter` | Di Endpoints: tampilkan/sembunyikan detail panel; di Events: tampilkan/sembunyikan panel alasan + Request/Response; di Coverage/Sitemap: expand/collapse |
 | `←` `→` | Di Events (panel detail terbuka): fokus pane Request / Response; `↑`/`↓`/PageUp/PageDown` scroll pane |
 | `/` | Filter teks (Endpoints / Events) |
 | `esc` | Tutup filter input, atau bersihkan filter prefix di Endpoints |
 | `t` / `m` | Cycle filter hint (`all/MT/BULK`) / method |
-| `x` | Buka picker status (`TODO/VULN/SAFE`): `↑`/`↓` pilih, `enter` simpan; baris langsung regroup ke section status barunya (tulis sidecar segera) |
+| `x` | Buka picker status (`TODO/VULN/SAFE`): `↑`/`↓` pilih, `enter` simpan; jika ada multi-select, status diterapkan ke semua baris terpilih sekaligus; baris langsung regroup ke section status barunya (tulis sidecar segera) |
 | `n` | Edit notes baris terpilih (modal input) |
 | `u` | Toggle filter "hanya TODO" |
 | `c` / `C` | Copy `example_url` / `example_body` (Events: copy event; Coverage: copy semua endpoint seed) |
@@ -323,8 +324,10 @@ Endpoints dengan filter prefix path node tersebut.
 
 **Workflow status:** uji manual di Burp Repeater → tekan `x` → pilih status dengan `↑`/`↓` →
 `enter` untuk menyimpan dan regroup ke section status tersebut → tambah catatan via `n` → `u`
-untuk melihat sisa `TODO`. Status disimpan di `BASE.status.csv` dan menempel pada signature
-endpoint lintas sesi. Gunakan `--out` yang sama per target agar status terbawa.
+untuk melihat sisa `TODO`. Untuk banyak endpoint sekaligus: `Shift+↑/↓` (atau `Ctrl+A`) memilih
+beberapa baris, lalu `x` menerapkan satu status ke semua baris terpilih. Status disimpan di
+`BASE.status.csv` dan menempel pada signature endpoint lintas sesi. Gunakan `--out` yang sama
+per target agar status terbawa.
 
 **Clear history TUI:** `ctrl+d` tersedia di screen Endpoints dan Events dan membuka
 konfirmasi sebelum menghapus history tampilan TUI. Di Endpoints, group lama disembunyikan
@@ -336,9 +339,11 @@ tidak dihapus, dan report saat exit tetap memuat seluruh worklist.
 - `i` menambah seed ke memori dan append ke ids-file (`--ids-file`, default `ids.txt`
   di folder `--out`).
   Seed baru berlaku mulai traffic berikutnya; traffic lama tidak di-scan ulang.
-- `o` menambah/mengedit/menghapus scope aktif. Scope yang ditambah atau diedit ditulis ke
-  `BASE.scope.txt`; scope dari `--scope` yang diedit menjadi entri file. Menghapus scope tidak
-  menghapus baris worklist/events lama.
+- `o` mengelola scope aktif dalam dua section **ALLOW** dan **DENY** (`Tab`/`←`/`→` pindah
+  section; `a`/`e`/`d` bekerja pada section fokus). Scope ALLOW yang ditambah atau diedit ditulis
+  ke `BASE.scope.txt`; scope DENY ditulis dengan prefix `!`. Scope dari `--scope` yang diedit
+  menjadi entri file. Menghapus scope tidak menghapus baris worklist/events lama. Deny tanpa
+  ALLOW tidak mengaktifkan ingest (default deny tetap wajib minimal satu ALLOW).
 - Saat startup live, scope aktif = union(`--scope` + isi `BASE.scope.txt`). Jika keduanya
   kosong, tool menolak jalan.
 - Penulisan runtime hanya untuk data user: `BASE.status.csv` (status/notes), ids-file (`i`),
@@ -512,7 +517,7 @@ baris terpisah (mis. operasi GraphQL berbeda di endpoint yang sama). Seed ditand
 | `BASE.xlsx` | Tiga sheet: `endpoints`, `coverage` (seed → endpoint unik), `sitemap` |
 | `BASE.sitemap.csv` | Pohon kandidat dari worklist: kolom `node, depth, methods, endpoints, todo, tested, vuln, safe, skip`; `methods` hanya terisi di baris daun template |
 | `BASE.status.csv` | Sidecar status tracking user: `group_key, status, notes, updated_at`; ditulis segera saat berubah dan di-merge ke report |
-| `BASE.scope.txt` | Daftar scope persisten (satu per baris) dari edit TUI; `--scope` CLI tidak ditulis ke file ini |
+| `BASE.scope.txt` | Daftar scope persisten (satu per baris) dari edit TUI; baris tanpa prefix = ALLOW, baris `!` = DENY (opsional header `# deny`); `--scope` CLI tidak ditulis ke file ini |
 | `profiles.yaml` | Kredensial attacker per target dari modal TUI `a` (format `profiles: [{name, headers}]`); dibaca autorize |
 | `findings.html` / `.csv` / `.json` / `.log` | Output `autorize` per target dari `Shift+A` di Endpoints: HTTP code baseline vs attacker + request/response body baseline vs attacker + `body_comparison` JSON; tanpa verdict otomatis |
 | `findings.status.csv` | Sidecar centang Compare: `group_key, checked, updated_at`; ditulis segera saat toggle `enter` dan otomatis di-load saat Compare dibuka |
@@ -546,14 +551,23 @@ Pengecualian: seed dengan toggle dedup-off tidak digabung bila body JSON-nya ber
 
 - **Domain** (`vercel.com`): host exact ATAU subdomain (`*.vercel.com`), semua path/scheme
 - **URL Prefix** (`https://vercel.com/api`): scheme+host exact, path prefix `/api` (boundary per segmen)
-- **Default deny**: minimal satu scope aktif dari `--scope` atau `BASE.scope.txt`
+- **Default deny**: minimal satu scope ALLOW aktif dari `--scope` atau `BASE.scope.txt`; daftar DENY saja tidak cukup
 - Scope aktif saat startup = union(`--scope` + isi `BASE.scope.txt`)
+- **Deny (out-of-scope)** ditulis dengan prefix `!` di `BASE.scope.txt` (atau dikelola via TUI `o` section DENY). Semantik: `any(allow) and not any(deny)` — deny mengecualikan URL yang sudah lolos allow.
 
 Contoh:
 ```bash
 --scope vercel.com                    # domain + subdomain
 --scope https://vercel.com/api        # hanya https, host exact, path /api*
 --scope vercel.com --scope https://api.other.com/v1  # union (OR)
+
+# BASE.scope.txt
+# allow
+vercel.com
+https://api.example.com/v1
+# deny
+!staging.vercel.com                   # kecualikan subdomain staging
+!https://api.example.com/v1/internal  # kecualikan prefix internal
 ```
 
 ---

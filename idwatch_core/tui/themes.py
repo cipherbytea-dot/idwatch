@@ -17,6 +17,7 @@ MISMATCH = "#f7768e"
 BULK = "#e0af68"
 DIMMED = "#565f89"
 BORDER = "#414868"
+SELECTED_BG = "on #3a3f5a"
 
 IDWATCH_THEME = Theme(
     name="idwatch",
